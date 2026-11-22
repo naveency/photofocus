@@ -1,0 +1,41 @@
+# photo-dedup — container deployment.
+#
+# This is a batch CLI, not a long-running service, so there is no `restart:`
+# policy and `docker compose up` would just print --help and exit. Drive it with
+# `docker compose run`:
+#
+#   docker compose build
+#   # one-time: log the container's own Claude Code install into your account
+#   docker compose run --rm --entrypoint claude photo-dedup   # then /login
+#   # verify the environment:
+#   docker compose run --rm photo-dedup doctor
+#   # run the pipeline against your media folder (bound at /media):
+#   docker compose run --rm photo-dedup scan /media
+#
+# Set PHOTO_DIR to the host folder you want to dedup (see .env.example). It is
+# bound read-WRITE because `apply` moves duplicates into <root>/_dupes/.
+
+services:
+  photo-dedup:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: photo-dedup:latest
+    init: true
+
+    environment:
+      TZ: ${TZ:-America/Chicago}
+      # Model used by the `decide` (AI) stage. Opus for best visual judgment.
+      PHOTODEDUP_MODEL: ${PHOTODEDUP_MODEL:-opus}
+
+    volumes:
+      # Container-owned Claude Code creds + .claude.json. Separate store from any
+      # host install. NEVER prune this volume — losing it means re-running /login.
+      - photo-dedup-claude-creds:/home/app/.claude
+
+      # The media folder to dedup. Read-write: `apply` moves dupes into
+      # <root>/_dupes/ and the SQLite index lives at <root>/.photo-dedup/.
+      - ${PHOTO_DIR:?set PHOTO_DIR to the media folder to dedup}:/media
+
+volumes:
+  photo-dedup-claude-creds:

@@ -1,0 +1,24 @@
+[project]
+name = "photo-dedup"
+version = "0.1.0"
+description = "Deterministic-first photo/video de-duplication for a local media library, with AI (Claude Code CLI) used only for unresolved near-tie groups."
+requires-python = ">=3.11"
+dependencies = [
+    "Pillow>=10.3",
+    "pillow-heif>=0.16",      # HEIC/HEIF support for Pillow
+    "imagehash>=4.3",         # pHash / dHash
+    "numpy>=1.26",
+    "rawpy>=0.21",            # libraw decode fallback for RAW with no embedded preview
+    "opencv-python-headless>=4.9",  # Laplacian-variance sharpness, video frame ops
+    "tqdm>=4.66",             # progress bars
+]
+
+[project.scripts]
+photo-dedup = "photodedup.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["photodedup*"]
