@@ -40,7 +40,8 @@ def _load_group(conn, gid: int) -> list[dict]:
         "       h.phash, h.dhash, h.sharpness, s.orientation "
         "FROM group_members gm JOIN files f ON f.id = gm.file_id "
         "LEFT JOIN meta m ON m.file_id = f.id LEFT JOIN hashes h ON h.file_id = f.id "
-        "LEFT JOIN settings s ON s.file_id = f.id WHERE gm.group_id = ?", (gid,),
+        "LEFT JOIN settings s ON s.file_id = f.id "
+        "WHERE gm.group_id = ? AND f.kind IN ('image','raw')", (gid,),
     ).fetchall()
     return [{
         "id": r["id"], "rel_path": r["rel_path"], "kind": r["kind"], "size": r["size"] or 0,
@@ -212,4 +213,5 @@ def run(conn, root, progress=None) -> dict:
                 progress(n, len(gids))
     finally:
         scorer.close()
+    stats["live_clips"] = neardup.attach_companions(conn)
     return stats

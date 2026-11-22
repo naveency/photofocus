@@ -57,8 +57,27 @@ def _iou(a, b) -> float:
     return inter / union if union > 0 else 0.0
 
 
+class _QuietStderr:
+    """Silence stderr at the file-descriptor level. The model libraries print
+    start-up chatter from native code, which Python-level logging can't reach."""
+
+    def __enter__(self):
+        self._saved = os.dup(2)
+        self._null = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(self._null, 2)
+
+    def __exit__(self, *exc):
+        os.dup2(self._saved, 2)
+        os.close(self._null)
+        os.close(self._saved)
+
+
 class FaceScorer:
     def __init__(self):
+        with _QuietStderr():
+            self._load()
+
+    def _load(self):
         import cv2
         import mediapipe as mp
         from mediapipe.tasks import python as mpp

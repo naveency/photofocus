@@ -224,6 +224,8 @@ def cmd_pick(args: argparse.Namespace) -> int:
     print(f"{st['groups_in']} undecided groups -> {st['groups_out']} groups resolved: "
           f"{st['kept']} files kept, {st['moves']} marked to move"
           + (f", {st['split_off']} photos judged distinct and left alone" if st["split_off"] else ""))
+    if st.get("live_clips"):
+        print(f"{st['live_clips']} Live Photo clips will move together with their photos.")
     print("Run `report` to review the picks before `apply`.")
     return 0
 

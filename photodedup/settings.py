@@ -92,7 +92,7 @@ def extract(conn, root: Path, progress=None) -> int:
                     _str(_pick(rec, "WhiteBalance")),
                     _num(_pick(rec, "ColorTemperature"), int), shift,
                     _str(_pick(rec, "PictureStyle")), _num(_pick(rec, "ISO"), int),
-                    _num(_pick(rec, "ExposureCompensation")), _str(mode),
+                    _round(_num(_pick(rec, "ExposureCompensation"))), _str(mode),
                     _str(_pick(rec, "ExposureTime")), _num(_pick(rec, "FNumber")),
                     _str(_pick(rec, "Flash")), _str(_pick(rec, "ColorSpace")),
                     _str(quality),
@@ -109,6 +109,10 @@ def extract(conn, root: Path, progress=None) -> int:
             conn.execute("INSERT OR IGNORE INTO settings (file_id) VALUES (?)", (r["id"],))
     conn.commit()
     return len(rows)
+
+
+def _round(v, places: int = 2):
+    return None if v is None else round(v, places)
 
 
 def _str(v) -> str | None:

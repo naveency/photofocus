@@ -239,13 +239,61 @@ def _rule_video_component(conn, members):
     _emit(conn, "near", "near-identical video", roles, members)
 
 
+LIVE_MAX_DURATION = 6.0  # seconds; a Live Photo clip is about 3
+
+
+def _stem_key(rel_path: str) -> tuple[str, str]:
+    head, _, name = rel_path.rpartition("/")
+    return (head.lower(), name.rsplit(".", 1)[0].lower())
+
+
+def companion_videos(conn) -> dict[int, int]:
+    """Map each Live Photo clip to its still: a short video sharing a folder and
+    filename stem with a photo (IMG_1234.HEIC + IMG_1234.MOV). The clip is part
+    of the photo, not a video in its own right."""
+    stills: dict = {}
+    for r in conn.execute("SELECT id, rel_path, kind FROM files WHERE kind IN ('image','raw')"):
+        key = _stem_key(r["rel_path"])
+        if key not in stills or r["kind"] == "image":
+            stills[key] = r["id"]
+    out = {}
+    for r in conn.execute(
+        "SELECT f.id, f.rel_path, m.duration FROM files f "
+        "LEFT JOIN meta m ON m.file_id=f.id WHERE f.kind='video'"
+    ):
+        still = stills.get(_stem_key(r["rel_path"]))
+        if still is not None and (r["duration"] is None or r["duration"] <= LIVE_MAX_DURATION):
+            out[r["id"]] = still
+    return out
+
+
+def attach_companions(conn) -> int:
+    """Make every Live Photo clip follow its still: wherever the still is marked
+    'move', mark the clip 'move' in the same group. Returns clips attached."""
+    n = 0
+    for video_id, still_id in companion_videos(conn).items():
+        for g in conn.execute(
+            "SELECT group_id FROM group_members WHERE file_id=? AND role='move'", (still_id,)
+        ).fetchall():
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO group_members (group_id, file_id, role, score) "
+                "VALUES (?, ?, 'move', NULL)", (g["group_id"], video_id),
+            )
+            n += cur.rowcount
+    conn.commit()
+    return n
+
+
 def rebuild_near(conn) -> dict:
     """Recompute all 'near' / 'raw_jpeg' groups. Returns counts."""
     conn.execute("DELETE FROM groups WHERE kind IN ('near','raw_jpeg')")
 
     items = _load_candidates(conn)
     photos = [it for it in items if it["kind"] in ("image", "raw")]
-    videos = [it for it in items if it["kind"] == "video"]
+    # Live Photo clips are judged with their still, never as separate videos:
+    # they all last ~3 s and look alike, so they would be grouped wrongly.
+    companions = companion_videos(conn)
+    videos = [it for it in items if it["kind"] == "video" and it["id"] not in companions]
 
     for comp in _components(photos, _edges_photos(photos)):
         _rule_photo_component(conn, comp)
@@ -253,6 +301,7 @@ def rebuild_near(conn) -> dict:
         _rule_video_component(conn, comp)
 
     conn.commit()
+    attach_companions(conn)
 
     stats = conn.execute(
         "SELECT g.kind, COUNT(DISTINCT g.id) groups, "
