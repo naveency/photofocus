@@ -143,7 +143,9 @@ def summarize(conn) -> dict:
 
     counts = []
     for col, label in _COLUMNS:
-        c = Counter(r[col] for r in rows if r[col] is not None)
+        # Round at display time too: rows indexed by an older version hold raw floats.
+        c = Counter(round(r[col], 2) if isinstance(r[col], float) else r[col]
+                    for r in rows if r[col] is not None)
         if c:
             counts.append({"setting": label,
                            "values": [{"value": str(v), "count": n} for v, n in c.most_common()]})
