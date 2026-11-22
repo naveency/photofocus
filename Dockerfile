@@ -50,7 +50,11 @@ COPY pyproject.toml /app/pyproject.toml
 RUN mkdir -p /app/photodedup && touch /app/photodedup/__init__.py \
     && pip install --no-cache-dir . && pip uninstall -y photo-dedup
 COPY photodedup /app/photodedup
-RUN pip install --no-cache-dir --no-deps . \
+# The stub install above leaves build/ behind, holding an empty __init__.py.
+# setuptools only overwrites it when the real file is newer, which a freshly
+# cloned file is not, so the stale build output must go first.
+RUN rm -rf build ./*.egg-info \
+    && pip install --no-cache-dir --no-deps . \
     && chown -R app:app /app
 
 # Pre-create the creds mount point owned by app (Docker would otherwise create
