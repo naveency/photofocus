@@ -33,7 +33,7 @@ apart from adding the `.photo-dedup` index.
 | `scan` | Index the folder; find exact duplicates (SHA-256), near-duplicates (perceptual hashes + burst timing) and RAW+JPEG pairs. |
 | `settings` | Report what the camera was set to and flag unusual settings (white balance off auto, monochrome picture style, exposure compensation, reduced JPEG size, ...). |
 | `pick` | Choose the best shot in every burst/retake group. `--redo` chooses again. |
-| `report` | Write `report.html` (thumbnails of every group with the keeper marked) and `manifest.json`. |
+| `report` | Write `report.html` and `manifest.json`. The report shows every group as thumbnails with the keeper marked; click a photo for a large viewer (arrow keys step through photos and groups, click to zoom). It displays JPEG copies, so HEIC and RAW photos are viewable in any browser. |
 | `apply` | Move non-keepers to `_dupes/`. Dry run unless `--confirm`. |
 | `undo` | Reverse the last `apply`. |
 | `fix` | Write a colour-corrected copy of every kept photo to `_fixed/`. `--strength 0-1` sets how far auto-white-balance photos are corrected (default 0.6); `--force` redoes photos already fixed. |
@@ -88,7 +88,7 @@ elsewhere.
 
 | Location | Contents | Remove with |
 |---|---|---|
-| `.photo-dedup/cache/` | reduced RAW previews, report thumbnails | `clean --cache` (always safe, rebuilt on demand) |
+| `.photo-dedup/cache/` | reduced RAW previews, report thumbnails and viewer copies | `clean --cache` (always safe, rebuilt on demand) |
 | `_dupes/` | duplicates moved aside by `apply` | `clean --dupes` (**permanent deletion**) |
 | `.photo-dedup/` | index, report, undo history | `clean --index` |
 | `_fixed/` | corrected copies, i.e. the result | never removed by `clean` |

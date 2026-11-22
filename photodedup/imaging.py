@@ -160,10 +160,13 @@ def load_upright(root: Path, file_id: int, rel_path: str, kind: str,
 
 
 def thumb_rel(root: Path, file_id: int, rel_path: str, kind: str,
-              orientation: int | None, edge: int = 360) -> str | None:
-    """Ensure a small upright thumbnail exists; return its path relative to the
-    .photo-dedup directory (where report.html lives), or None if undecodable."""
-    d = root / DB_DIRNAME / "cache" / "thumbs"
+              orientation: int | None, edge: int = 360, folder: str = "thumbs") -> str | None:
+    """Ensure an upright JPEG copy at most `edge` pixels long exists; return its
+    path relative to the .photo-dedup directory (where report.html lives), or
+    None if undecodable. The report uses a small one per card ("thumbs") and a
+    large one for the viewer ("view"): browsers cannot display HEIC or RAW, so
+    the report never links to those originals for viewing."""
+    d = root / DB_DIRNAME / "cache" / folder
     d.mkdir(parents=True, exist_ok=True)
     dest = d / f"{file_id}.jpg"
     if not dest.exists():
@@ -177,5 +180,5 @@ def thumb_rel(root: Path, file_id: int, rel_path: str, kind: str,
             im = load_upright(root, file_id, rel_path, kind, orientation, edge)
         if im is None:
             return None
-        im.save(dest, "JPEG", quality=80)
-    return f"cache/thumbs/{file_id}.jpg"
+        im.save(dest, "JPEG", quality=80 if edge <= 512 else 88)
+    return f"cache/{folder}/{file_id}.jpg"
