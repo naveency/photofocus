@@ -1,0 +1,397 @@
+"""`fix` stage — write a colour-corrected copy of every photo being kept into
+<root>/_fixed/, mirroring the folder layout. Originals are never modified.
+
+RAW files are developed from the sensor data, so a wrong in-camera white balance
+costs nothing: the tool picks its own. JPEGs have the camera's white balance
+baked in and can only be nudged, so their correction is clamped.
+
+How the white balance is chosen
+  * The light colour is estimated per photo by combining two classic methods:
+    "grey pixels" (find surfaces that look neutral apart from the light falling
+    on them) and "shades of grey" (a robust average of the scene).
+  * If the camera was on auto white balance its choice is treated as roughly
+    right and only partly corrected (`strength`, default 0.6). If it was on a
+    preset or a manual temperature, the setting is ignored and the estimate is
+    applied in full.
+  * Photos taken close together in time are one scene and share most of their
+    correction, so a burst doesn't come out a different colour in each frame.
+
+When a shot exists as both RAW and JPEG, only the RAW is developed."""
+
+from __future__ import annotations
+
+import math
+import shutil
+import subprocess
+import time
+from pathlib import Path, PurePosixPath
+
+import numpy as np
+from PIL import Image
+
+from photodedup import imaging  # noqa: F401 - importing it registers the HEIC opener
+from photodedup import neardup
+from photodedup.media import FIXED_DIRNAME
+from photodedup.settings import is_auto_wb
+
+SCENE_GAP = 90.0          # seconds between shots before a new scene starts
+SCENE_WEIGHT = 0.75       # share of the correction taken from the scene median
+AWB_STRENGTH = 0.6        # how far to correct when the camera was on auto WB
+_JPEG_MAX_LOG = math.log(1.8)   # largest per-channel gain applied to a JPEG
+_RAW_MAX_LOG = math.log(3.0)    # largest departure from the baseline for a RAW
+_NEGLIGIBLE = 0.02        # log-gain below which a JPEG is copied unchanged
+_JPEG_QUALITY = 93
+
+
+# --- colour maths -----------------------------------------------------------
+
+def _srgb_to_linear(u: np.ndarray) -> np.ndarray:
+    u = u.astype(np.float32)
+    return np.where(u <= 0.04045, u / 12.92, ((u + 0.055) / 1.055) ** 2.4)
+
+
+def _linear_to_srgb(v: np.ndarray) -> np.ndarray:
+    v = np.clip(v, 0.0, 1.0)
+    return np.where(v <= 0.0031308, v * 12.92, 1.055 * np.power(v, 1 / 2.4) - 0.055)
+
+
+def estimate_log_gains(lin: np.ndarray) -> tuple[float, float] | None:
+    """Estimate the (red, blue) gains, as natural logs relative to green, that
+    would neutralise the light in a linear-RGB image. None if it can't be judged
+    (nearly black, blown out, or monochrome)."""
+    import cv2
+
+    h, w = lin.shape[:2]
+    s = 384 / max(h, w)
+    small = cv2.resize(lin.astype(np.float32), (max(8, round(w * s)), max(8, round(h * s))),
+                       interpolation=cv2.INTER_AREA)
+    peak = float(np.percentile(small, 99.5))
+    if peak <= 1e-4:
+        return None
+    small = small / peak
+    valid = (small.max(axis=2) < 0.95) & (small.sum(axis=2) > 0.06)
+    if valid.sum() < 500:
+        return None
+    x = np.clip(small, 1e-4, None)
+
+    # Shades of grey (Minkowski p=6): robust scene average, biased to bright areas.
+    px = x[valid]
+    sog = np.power(np.mean(np.power(px, 6.0), axis=0), 1 / 6.0)
+
+    # Grey pixels: where brightness changes but colour ratios do not, the surface
+    # is neutral and its colour is the colour of the light.
+    lum = x.mean(axis=2)
+    log_lum = np.log(lum)
+
+    def contrast(c):
+        return cv2.Laplacian(cv2.GaussianBlur(c, (5, 5), 0), cv2.CV_32F, ksize=3)
+
+    d_lum = np.abs(contrast(log_lum))
+    d_chroma = np.sqrt(contrast(np.log(x[..., 0]) - log_lum) ** 2
+                       + contrast(np.log(x[..., 2]) - log_lum) ** 2)
+    textured = valid & (d_lum > 1e-3)
+    est = sog
+    if textured.sum() >= 500:
+        gi = cv2.blur(d_chroma / (d_lum + 1e-3), (7, 7))
+        gi[~textured] = np.inf
+        n = max(50, int(textured.sum() * 0.01))
+        idx = np.argpartition(gi.ravel(), n)[:n]
+        grey = x.reshape(-1, 3)[idx].mean(axis=0)
+        est = np.exp((np.log(sog) + np.log(grey)) / 2)  # geometric mean of the two
+
+    r, g, b = (float(v) for v in est)
+    if min(r, g, b) <= 0:
+        return None
+    return (math.log(g / r), math.log(g / b))
+
+
+def _is_monochrome(lin_small: np.ndarray) -> bool:
+    return float(np.abs(lin_small - lin_small.mean(axis=2, keepdims=True)).max()) < 0.01
+
+
+# --- candidates and scenes --------------------------------------------------
+
+def _candidates(conn) -> list[dict]:
+    """One entry per shot being kept: the RAW if the shot has one, else the image."""
+    moved = {r["file_id"] for r in conn.execute(
+        "SELECT file_id FROM group_members WHERE role='move'")}
+    rows = conn.execute(
+        "SELECT f.id, f.rel_path, f.kind, f.ext, m.capture_time, m.camera, "
+        "       s.wb_mode, s.color_temp, s.exposure_comp "
+        "FROM files f LEFT JOIN meta m ON m.file_id=f.id "
+        "LEFT JOIN settings s ON s.file_id=f.id WHERE f.kind IN ('image','raw')"
+    ).fetchall()
+    shots: dict = {}
+    for r in rows:
+        if r["id"] in moved:
+            continue
+        p = PurePosixPath(r["rel_path"])
+        key = (str(p.parent).lower(), p.stem.lower())
+        cur = shots.get(key)
+        if cur is None or (r["kind"] == "raw" and cur["kind"] != "raw"):
+            shots[key] = dict(r) | {"t": neardup._epoch(r["capture_time"])}
+    return sorted(shots.values(), key=lambda c: (c["t"] is None, c["t"] or 0, c["rel_path"]))
+
+
+def _scenes(items: list[dict]) -> list[list[dict]]:
+    """Consecutive shots from one camera, close in time, corrected the same way."""
+    scenes: list[list[dict]] = []
+    for it in items:
+        prev = scenes[-1][-1] if scenes else None
+        same = (
+            prev is not None and it["t"] is not None and prev["t"] is not None
+            and it["t"] - prev["t"] <= SCENE_GAP
+            and it["camera"] == prev["camera"] and it["kind"] == prev["kind"]
+            # A JPEG's correction is relative to the WB baked into it, so JPEGs
+            # shot with different settings can't share one. RAW targets are
+            # absolute, so they can.
+            and (it["kind"] == "raw"
+                 or (it["wb_mode"], it["color_temp"]) == (prev["wb_mode"], prev["color_temp"]))
+        )
+        if same:
+            scenes[-1].append(it)
+        else:
+            scenes.append([it])
+    return scenes
+
+
+def _settle(scene: list[dict]) -> None:
+    """Pull each photo's correction toward the scene median."""
+    known = [it["est"] for it in scene if it.get("est") is not None]
+    if not known:
+        return
+    med = (float(np.median([e[0] for e in known])), float(np.median([e[1] for e in known])))
+    for it in scene:
+        own = it.get("est")
+        if own is None:
+            it["final"] = None  # unjudgeable (e.g. monochrome): never borrow a cast
+        elif len(known) >= 2:
+            it["final"] = tuple(SCENE_WEIGHT * m + (1 - SCENE_WEIGHT) * o
+                                for m, o in zip(med, own))
+        else:
+            it["final"] = own
+
+
+# --- RAW ---------------------------------------------------------------------
+
+def _norm_wb(wb) -> tuple[float, float] | None:
+    """(red, blue) multipliers relative to green, or None if unusable."""
+    try:
+        r, g, b = float(wb[0]), float(wb[1]), float(wb[2])
+    except (TypeError, IndexError, ValueError):
+        return None
+    if min(r, g, b) <= 0:
+        return None
+    return (r / g, b / g)
+
+
+def _estimate_raw(path: Path, auto: bool, strength: float) -> tuple[tuple[float, float] | None, str]:
+    """Absolute target white balance for a RAW as (log red, log blue) multipliers."""
+    import rawpy
+
+    with rawpy.imread(str(path)) as raw:
+        cam = _norm_wb(raw.camera_whitebalance)
+        day = _norm_wb(raw.daylight_whitebalance)
+        base = (cam or day) if auto else (day or cam)
+        if base is None:
+            return None, "no usable white balance in file"
+        lin = raw.postprocess(
+            half_size=True, user_wb=[base[0], 1.0, base[1], 1.0], gamma=(1, 1),
+            no_auto_bright=True, output_bps=16,
+        ).astype(np.float32) / 65535.0
+    est = estimate_log_gains(lin)
+    k = strength if auto else 1.0
+    lr, lb = (0.0, 0.0) if est is None else (
+        float(np.clip(est[0] * k, -_RAW_MAX_LOG, _RAW_MAX_LOG)),
+        float(np.clip(est[1] * k, -_RAW_MAX_LOG, _RAW_MAX_LOG)))
+    note = ("camera auto WB, refined" if auto else "camera WB setting ignored, re-estimated")
+    if est is None:
+        note = "could not estimate; " + ("camera WB kept" if auto else "daylight WB used")
+    return (math.log(base[0]) + lr, math.log(base[1]) + lb), note
+
+
+def _median_luma(rgb: np.ndarray) -> float:
+    """Median brightness (0-1, sRGB-encoded) of a subsample of an 8/16-bit image."""
+    sub = rgb[::8, ::8].astype(np.float32) / float(np.iinfo(rgb.dtype).max)
+    return float(np.median(sub @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)))
+
+
+def _brightness_target(preview: Path | None, exposure_comp: float | None) -> float | None:
+    """How bright the developed RAW should be: as bright as the camera's own
+    rendering (its embedded preview), with any exposure compensation that was
+    dialled in undone. None when there is no preview to go by."""
+    if preview is None or not preview.exists():
+        return None
+    try:
+        with Image.open(preview) as im:
+            im.draft("RGB", (512, 512))
+            target = _median_luma(np.asarray(im.convert("RGB")))
+    except Exception:  # noqa: BLE001
+        return None
+    if exposure_comp:
+        lin = float(_srgb_to_linear(np.array([target]))[0]) * 2.0 ** (-exposure_comp)
+        target = float(_linear_to_srgb(np.array([min(lin, 0.5)]))[0])
+    return target
+
+
+def _develop_raw(src: Path, dest: Path, target: tuple[float, float],
+                 preview: Path | None = None, exposure_comp: float | None = None) -> None:
+    import rawpy
+
+    with rawpy.imread(str(src)) as raw:
+        rgb = raw.postprocess(
+            user_wb=[math.exp(target[0]), 1.0, math.exp(target[1]), 1.0],
+            gamma=(2.4, 12.92), output_bps=16,
+            no_auto_bright=False, auto_bright_thr=0.001,
+        )
+    # A plain RAW conversion has no camera tone curve and comes out darker than
+    # the camera's JPEG. Lift (or lower) the midtones with a gamma curve, which
+    # moves brightness without clipping highlights.
+    gamma = 1.0
+    want = _brightness_target(preview, exposure_comp)
+    have = _median_luma(rgb)
+    if want and 0.02 < have < 0.98 and 0.02 < want < 0.98:
+        gamma = float(np.clip(math.log(want) / math.log(have), 0.5, 1.4))
+    lut = np.round(np.power(np.arange(65536, dtype=np.float64) / 65535.0, gamma) * 255.0).astype(np.uint8)
+    rgb = lut[rgb]
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(rgb).save(dest, "JPEG", quality=_JPEG_QUALITY, subsampling=0)
+    # Carry over date, camera and lens details. Pixels are already upright.
+    subprocess.run(
+        ["exiftool", "-q", "-q", "-overwrite_original", "-TagsFromFile", str(src),
+         "-EXIF:all", "-GPS:all", "--Orientation", "-Orientation#=1", str(dest)],
+        capture_output=True, timeout=120,
+    )
+
+
+# --- JPEG and other ordinary images -----------------------------------------
+
+def _estimate_image(path: Path, auto: bool, strength: float) -> tuple[tuple[float, float] | None, str]:
+    """Relative correction for an ordinary image as (log red gain, log blue gain)."""
+    with Image.open(path) as im:
+        im.draft("RGB", (768, 768))
+        small = im.convert("RGB")
+        small.thumbnail((512, 512))
+        lin = _srgb_to_linear(np.asarray(small, dtype=np.float32) / 255.0)
+    if _is_monochrome(lin):
+        return None, "monochrome, copied unchanged"
+    est = estimate_log_gains(lin)
+    if est is None:
+        return None, "could not estimate, copied unchanged"
+    k = strength if auto else 1.0
+    return (est[0] * k, est[1] * k), ("camera auto WB, refined" if auto
+                                      else "camera WB setting corrected (limited: JPEG)")
+
+
+def _correct_image(src: Path, dest: Path, gains: tuple[float, float]) -> None:
+    lr = float(np.clip(gains[0], -_JPEG_MAX_LOG, _JPEG_MAX_LOG))
+    lb = float(np.clip(gains[1], -_JPEG_MAX_LOG, _JPEG_MAX_LOG))
+    g = np.array([math.exp(lr), 1.0, math.exp(lb)], dtype=np.float64)
+    g /= 0.2126 * g[0] + 0.7152 * g[1] + 0.0722 * g[2]  # keep overall brightness
+    lin = _srgb_to_linear(np.arange(256, dtype=np.float32) / 255.0)
+    with Image.open(src) as im:
+        exif, icc = im.info.get("exif"), im.info.get("icc_profile")
+        rgb = im.convert("RGB")
+        bands = []
+        for band, gain in zip(rgb.split(), g):
+            lut = np.round(_linear_to_srgb(lin * gain) * 255.0).astype(np.uint8)
+            bands.append(band.point(lut.tolist()))
+        out = Image.merge("RGB", bands)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    extra = {k: v for k, v in (("exif", exif), ("icc_profile", icc)) if v}
+    out.save(dest, "JPEG", quality=_JPEG_QUALITY, subsampling=0, **extra)
+
+
+# --- driver ------------------------------------------------------------------
+
+def _raw_preview(root: Path, it: dict) -> Path | None:
+    """The RAW's cached embedded preview, re-extracted if the cache was cleaned."""
+    from photodedup import imaging
+
+    pv = imaging.preview_path(root, it["id"])
+    if not pv.exists():
+        imaging.load_image(root, it["id"], it["rel_path"], "raw")
+    return pv if pv.exists() else None
+
+def _dest_rel(rel_path: str, keep_ext: bool) -> str:
+    p = PurePosixPath(rel_path)
+    name = p.name if keep_ext else p.stem + ".jpg"
+    return str(PurePosixPath(FIXED_DIRNAME) / p.parent / name)
+
+
+def run(conn, root: Path, strength: float = AWB_STRENGTH, force: bool = False,
+        progress=None) -> dict:
+    items = _candidates(conn)
+    stats = {"shots": len(items), "developed": 0, "corrected": 0, "copied": 0,
+             "skipped": 0, "failed": 0}
+    done = {r["file_id"]: r["out_path"] for r in conn.execute("SELECT file_id, out_path FROM fixes")}
+    total = len(items) * 2
+    step = 0
+
+    # Pass 1: estimate every photo's correction.
+    for it in items:
+        step += 1
+        src = root / it["rel_path"]
+        out = done.get(it["id"])
+        if not force and out and (root / out).exists():
+            it["skip"] = True
+        else:
+            auto = is_auto_wb(it["wb_mode"])
+            try:
+                if it["kind"] == "raw":
+                    it["est"], it["note"] = _estimate_raw(src, auto, strength)
+                else:
+                    it["est"], it["note"] = _estimate_image(src, auto, strength)
+            except Exception as e:  # noqa: BLE001
+                it["est"], it["note"], it["error"] = None, f"unreadable: {e}", True
+        if progress:
+            progress(step, total)
+
+    # Scene consistency. Skipped photos take no part; they were settled last run.
+    for scene in _scenes([it for it in items if not it.get("skip")]):
+        _settle(scene)
+
+    # Pass 2: write the outputs.
+    for it in items:
+        step += 1
+        if it.get("skip"):
+            stats["skipped"] += 1
+        elif it.get("error"):
+            stats["failed"] += 1
+            print(f"\n  failed: {it['rel_path']} ({it['note']})")
+        else:
+            src = root / it["rel_path"]
+            final = it.get("final")
+            note = it["note"]
+            try:
+                if it["kind"] == "raw":
+                    if final is None:
+                        raise RuntimeError(note)
+                    rel = _dest_rel(it["rel_path"], keep_ext=False)
+                    _develop_raw(src, root / rel, final, _raw_preview(root, it),
+                                 it["exposure_comp"])
+                    stats["developed"] += 1
+                elif final is None or max(abs(final[0]), abs(final[1])) < _NEGLIGIBLE:
+                    rel = _dest_rel(it["rel_path"], keep_ext=True)
+                    (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, root / rel)
+                    if final is not None:
+                        note = "already neutral, copied unchanged"
+                    stats["copied"] += 1
+                else:
+                    rel = _dest_rel(it["rel_path"], keep_ext=False)
+                    _correct_image(src, root / rel, final)
+                    stats["corrected"] += 1
+                conn.execute(
+                    "INSERT OR REPLACE INTO fixes (file_id, out_path, gain_r, gain_b, note, fixed_at) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (it["id"], rel, math.exp(final[0]) if final else None,
+                     math.exp(final[1]) if final else None, note, time.time()),
+                )
+                conn.commit()
+            except Exception as e:  # noqa: BLE001
+                stats["failed"] += 1
+                print(f"\n  failed: {it['rel_path']} ({e})")
+        if progress:
+            progress(step, total)
+    return stats

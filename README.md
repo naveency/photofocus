@@ -1,52 +1,109 @@
 # photo-dedup
 
-Deterministic-first de-duplication for a local photo/video library (e.g. a Google
-Photos / Takeout export). It finds exact duplicates, near-duplicates (DSLR bursts,
-re-encodes, resizes) and RAW+JPEG pairs, then **moves** the redundant files into a
-`_dupes/` subfolder of the library — reversibly, never deleting.
+Clean up a folder of photos and videos: remove duplicates, keep the best frame of
+each burst (everyone's eyes open, sharpest), and write colour-corrected copies with
+the white balance fixed. Works on JPEG/HEIC/PNG, RAW (Canon CR2/CR3 and others) and
+video.
 
-The whole pipeline is deterministic. AI (the **Claude Code CLI**, `claude -p`) is
-used only at the end, and only for the small set of groups that objective scoring
-can't resolve (e.g. which frame of a burst is sharpest / eyes-open). See
-[PLAN.md](PLAN.md) for the full design.
+Nothing is ever deleted or overwritten by the pipeline. Duplicates are **moved** to
+a `_dupes/` subfolder (reversible with `undo`), and corrected photos are written to
+`_fixed/` next to the untouched originals. Everything runs locally; no photo leaves
+the machine.
 
-## Pipeline
+## Quick start (Windows)
 
+Docker Desktop must be running. From this folder:
+
+```powershell
+.\photo-dedup.ps1 auto  "D:\Photos\birthday"            # index, pick best shots, write the report
+# open D:\Photos\birthday\.photo-dedup\report.html and check the picks
+.\photo-dedup.ps1 apply "D:\Photos\birthday" --confirm  # move duplicates to _dupes\
+.\photo-dedup.ps1 fix   "D:\Photos\birthday"            # write corrected copies to _fixed\
+.\photo-dedup.ps1 clean "D:\Photos\birthday"            # see what can be cleaned up
 ```
-scan   stages 0-4: ingest → exiftool metadata → SHA-256 exact dupes
-                    → perceptual-hash near-dup grouping → deterministic ranking
-decide stage 5: AI adjudication of unresolved groups (the only stage needing creds)
-report render report.html / manifest.json
-apply  move non-keepers into <root>/_dupes/   (dry-run by default)
-undo   reverse the last apply
-doctor verify the runtime environment
-```
 
-`scan → report` run with no network and no Claude credentials.
+The first run builds the container image. `auto` changes nothing in the folder
+apart from adding the `.photo-dedup` index.
 
-## Quick start (container)
+## Commands
+
+| Command | What it does |
+|---|---|
+| `auto` | `scan` + `settings` + `pick` + `report` in one go. Moves and fixes nothing. |
+| `scan` | Index the folder; find exact duplicates (SHA-256), near-duplicates (perceptual hashes + burst timing) and RAW+JPEG pairs. |
+| `settings` | Report what the camera was set to and flag unusual settings (white balance off auto, monochrome picture style, exposure compensation, reduced JPEG size, ...). |
+| `pick` | Choose the best shot in every burst/retake group. `--redo` chooses again. |
+| `report` | Write `report.html` (thumbnails of every group with the keeper marked) and `manifest.json`. |
+| `apply` | Move non-keepers to `_dupes/`. Dry run unless `--confirm`. |
+| `undo` | Reverse the last `apply`. |
+| `fix` | Write a colour-corrected copy of every kept photo to `_fixed/`. `--strength 0-1` sets how far auto-white-balance photos are corrected (default 0.6); `--force` redoes photos already fixed. |
+| `clean` | Show what the tool left in the folder and remove chosen parts (see below). Dry run unless `--confirm`. |
+| `doctor` | Verify the runtime environment. |
+
+`decide` (AI adjudication through the Claude Code CLI, see [PLAN.md](PLAN.md)) is
+not implemented; `pick` does that job locally.
+
+## How the best shot is picked
+
+Faces are found with OpenCV's YuNet detector, then MediaPipe's face landmarker
+reads how closed each eye is. Within a group the winner is the shot with the
+fewest closed-eye faces, then the sharpest faces, then the highest resolution. A
+RAW and its camera JPEG count as one shot and are kept or moved together.
+
+Limits worth knowing:
+
+- Faces much smaller than the largest face in the frame are treated as background
+  people and ignored.
+- Eye state is unreliable for profiles, sunglasses and very small faces; such a
+  face is reported as "unreadable" rather than guessed.
+- Grouping is by visual similarity. Retakes where people moved a lot may not be
+  grouped at all, and are then simply all kept.
+
+Always look at the report before `apply`.
+
+## How white balance is fixed
+
+- **RAW** is developed from the sensor data, so a wrong camera setting costs
+  nothing. If the camera was on auto white balance its choice is refined; if it
+  was on a preset or manual temperature, the setting is ignored and the light is
+  re-estimated. Brightness is matched to the camera's own rendering, with any
+  exposure compensation undone.
+- **JPEG** has the white balance baked in. A moderate cast is corrected; a severe
+  one is only improved (the correction is capped). Monochrome JPEGs are copied
+  unchanged.
+- Photos taken within 90 seconds of each other are treated as one scene and share
+  most of their correction, so a burst stays consistent.
+- When a shot exists as RAW and JPEG, only the RAW is developed.
+
+Developed RAWs get no camera picture style, lens correction or noise reduction, so
+they look flatter than the camera's JPEG and noisier at high ISO. Automatic white
+balance can also "correct" intentional coloured party lighting; lower `--strength`
+if results look washed out.
+
+## Disk use and cleanup
+
+Everything the tool writes is inside the folder you point it at. The container is
+removed after each run, so different photo sets never mix and nothing accumulates
+elsewhere.
+
+| Location | Contents | Remove with |
+|---|---|---|
+| `.photo-dedup/cache/` | reduced RAW previews, report thumbnails | `clean --cache` (always safe, rebuilt on demand) |
+| `_dupes/` | duplicates moved aside by `apply` | `clean --dupes` (**permanent deletion**) |
+| `.photo-dedup/` | index, report, undo history | `clean --index` |
+| `_fixed/` | corrected copies, i.e. the result | never removed by `clean` |
+
+`clean --all --confirm` removes the first three once you are happy with the result.
+
+## Running without the wrapper
 
 ```bash
-cp .env.example .env          # set PHOTO_DIR to your media folder
-docker compose build
-
-# one-time: log the container's own Claude Code install into your account
-docker compose run --rm --entrypoint claude photo-dedup     # then /login
-
-# verify everything is wired up
-docker compose run --rm photo-dedup doctor
-
-# (later phases) run the pipeline
-docker compose run --rm photo-dedup scan /media
+docker build -t photo-dedup .
+docker run --rm -v "/path/to/photos:/media" photo-dedup auto /media
 ```
 
-Your media folder is bound at `/media` inside the container, read-write (needed so
-`apply` can move duplicates and the SQLite index can live at `/media/.photo-dedup/`).
+`docker compose` works too: set `PHOTO_DIR` in `.env` (see `.env.example`) and use
+`docker compose run --rm photo-dedup <command> /media`.
 
-## Status
-
-- **Phase 1 (done):** container scaffold, Claude CLI baked in, `doctor` smoke test.
-- **Phase 2 (done):** ingest + exiftool metadata + SHA-256 exact-dupe grouping + HTML/JSON report. Resumable via the SQLite manifest at `<root>/.photo-dedup/index.db`.
-- **Phase 3 (done):** perceptual near-dup grouping (pHash+dHash ensemble via BK-tree + burst signal), RAW handled through embedded JPEG previews, deterministic ranking. Auto-resolves only confident same-image cases; bursts/ambiguous groups are marked `undecided` for the AI stage.
-- Phase 4: AI adjudication of `undecided` groups via `claude -p`.
-- Phase 5: `apply` / `undo` + report polish.
+`PHOTODEDUP_RAW_JPEG_POLICY` (`keep_both` default, `keep_raw`, `keep_jpeg`)
+controls what happens to RAW+JPEG pairs.

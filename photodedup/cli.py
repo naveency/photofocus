@@ -7,6 +7,11 @@ Subcommands mirror the pipeline in PLAN.md:
     report  render report.html / manifest.json
     apply   move non-keepers into <root>/_dupes/
     undo    reverse the last apply
+    settings  report camera settings, flag unusual ones
+    pick    choose the best shot per group locally (eyes open, sharpness)
+    fix     write colour-corrected copies into <root>/_fixed/
+    clean   show / remove what the tool left in the folder
+    auto    scan + settings + pick + report
     doctor  verify the runtime environment (Phase 1 deliverable)
 
 Only `decide` requires Claude credentials. Everything else is deterministic and
@@ -58,7 +63,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         ok &= _check(tool, path is not None, detail or "not found")
 
     print("\nPython libraries:")
-    for mod in ("PIL", "pillow_heif", "imagehash", "numpy", "rawpy", "cv2"):
+    for mod in ("PIL", "pillow_heif", "imagehash", "numpy", "rawpy", "cv2", "mediapipe"):
         try:
             importlib.import_module(mod)
             ok &= _check(mod, True)
@@ -104,11 +109,16 @@ def _resolve_root(raw: str) -> Path:
 
 def _bar(label: str):
     """Return a progress callback that prints a single rewriting line."""
+    live = sys.stdout.isatty()
+
     def cb(done: int, total: int):
         pct = (done / total * 100) if total else 100
-        print(f"\r  {label}: {done}/{total} ({pct:.0f}%)", end="", flush=True)
-        if done >= total:
-            print()
+        if live:
+            print(f"\r  {label}: {done}/{total} ({pct:.0f}%)", end="", flush=True)
+            if done >= total:
+                print()
+        elif done >= total:  # piped / logged output: one line, not one per file
+            print(f"  {label}: {done}/{total}")
     return cb
 
 
@@ -156,7 +166,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
         if not near:
             print("  no near-duplicate groups")
         for kind, st in near.items():
-            extra = f", {st['undecided']} undecided→AI" if st["undecided"] else ""
+            extra = f", {st['undecided']} undecided (run `pick`)" if st["undecided"] else ""
             print(f"  {kind}: {st['groups']} groups, {st['moves']} to move{extra}")
     else:
         print("[4-5/5] perceptual stages — skipped (--skip-perceptual)")
@@ -183,6 +193,168 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_settings(args: argparse.Namespace) -> int:
+    """Report what the camera was set to, and which photos have unusual settings."""
+    from photodedup import db, ingest, metadata, settings
+
+    root = _resolve_root(args.root)
+    conn = db.connect(root)
+    ingest.ingest(conn, root)
+    metadata.extract(conn, root, progress=_bar("meta"))
+    settings.extract(conn, root, progress=_bar("settings"))
+    settings.print_summary(settings.summarize(conn))
+    conn.close()
+    return 0
+
+
+def cmd_pick(args: argparse.Namespace) -> int:
+    """Choose the best shot in each undecided group (eyes open, then sharpness)."""
+    from photodedup import db, neardup, pick, settings
+
+    root = _resolve_root(args.root)
+    conn = db.connect(root)
+    if args.redo:
+        neardup.rebuild_near(conn)
+    settings.extract(conn, root, progress=_bar("settings"))
+    st = pick.run(conn, root, progress=_bar("pick"))
+    conn.close()
+    if not st["groups_in"]:
+        print("No undecided groups. (Run `scan` first, or `pick --redo` to choose again.)")
+        return 0
+    print(f"{st['groups_in']} undecided groups -> {st['groups_out']} groups resolved: "
+          f"{st['kept']} files kept, {st['moves']} marked to move"
+          + (f", {st['split_off']} photos judged distinct and left alone" if st["split_off"] else ""))
+    print("Run `report` to review the picks before `apply`.")
+    return 0
+
+
+def cmd_fix(args: argparse.Namespace) -> int:
+    """Write colour-corrected copies of every kept photo into <root>/_fixed/."""
+    from photodedup import db, fix, settings
+    from photodedup.media import FIXED_DIRNAME
+
+    root = _resolve_root(args.root)
+    conn = db.connect(root)
+    if conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 0:
+        print("Nothing indexed yet. Run `scan` first.")
+        return 1
+    settings.extract(conn, root, progress=_bar("settings"))
+    st = fix.run(conn, root, strength=args.strength, force=args.force, progress=_bar("fix"))
+    conn.close()
+    print(f"{st['shots']} shots: {st['developed']} RAW developed, {st['corrected']} corrected, "
+          f"{st['copied']} copied unchanged, {st['skipped']} already done, {st['failed']} failed")
+    print(f"  {root / FIXED_DIRNAME}")
+    return 1 if st["failed"] else 0
+
+
+def cmd_apply(args: argparse.Namespace) -> int:
+    """Move non-keepers into <root>/_dupes/. Dry run unless --confirm."""
+    from photodedup import apply, db
+    from photodedup.media import DUPES_DIRNAME
+    from photodedup.report import _human_bytes
+
+    root = _resolve_root(args.root)
+    conn = db.connect(root)
+    todo = apply.plan(conn, root)
+    total = sum(m["size"] for m in todo)
+    und = apply.undecided_count(conn)
+    if und:
+        print(f"note: {und} groups are still undecided and will be left alone (run `pick`).")
+    if not args.confirm:
+        for m in todo[:20]:
+            print(f"  would move  {m['rel_path']}")
+        if len(todo) > 20:
+            print(f"  ... and {len(todo) - 20} more")
+        print(f"\nDry run: {len(todo)} files ({_human_bytes(total)}) would move to "
+              f"{root / DUPES_DIRNAME}. Re-run with --confirm to move them.")
+        conn.close()
+        return 0
+    st = apply.apply(conn, root, progress=_bar("move") if todo else None)
+    conn.close()
+    print(f"Moved {st['moved']} files to {root / DUPES_DIRNAME}"
+          + (f" ({st['skipped']} skipped: already present there)" if st["skipped"] else "")
+          + ". `undo` reverses this.")
+    return 0
+
+
+def cmd_undo(args: argparse.Namespace) -> int:
+    from photodedup import apply, db
+
+    root = _resolve_root(args.root)
+    conn = db.connect(root)
+    st = apply.undo(conn, root)
+    conn.close()
+    if not st["restored"] and not st["skipped"]:
+        print("Nothing to undo.")
+        return 0
+    print(f"Restored {st['restored']} files"
+          + (f"; {st['skipped']} could not be restored (missing, or original path occupied)"
+             if st["skipped"] else "") + ".")
+    return 1 if st["skipped"] else 0
+
+
+def cmd_clean(args: argparse.Namespace) -> int:
+    """Show what the tool has left in the folder and remove the chosen parts."""
+    from photodedup import clean, db
+    from photodedup.report import _human_bytes
+
+    root = _resolve_root(args.root)
+    use = clean.usage(root)
+    labels = {
+        "cache": "cache   previews + thumbnails, rebuilt on demand",
+        "dupes": "dupes   duplicates moved aside by `apply`",
+        "index": "index   index, report, undo history (includes cache)",
+        "fixed": "fixed   colour-corrected copies (never removed by clean)",
+    }
+    print(f"Left in {root} by photo-dedup:\n")
+    for key in ("cache", "dupes", "index", "fixed"):
+        u = use[key]
+        print(f"  {_human_bytes(u['bytes']):>10}  {u['files']:>6} files  {labels[key]}")
+
+    parts = [p for p in clean.PARTS if args.all or getattr(args, p)]
+    if not parts:
+        print("\nNothing selected. Choose --cache, --dupes, --index or --all "
+              "(add --confirm to actually delete).")
+        return 0
+
+    pending = 0
+    if (root / db.DB_DIRNAME / db.DB_FILENAME).exists():
+        conn = db.connect(root)
+        pending = conn.execute("SELECT COUNT(*) FROM moves").fetchone()[0]
+        if args.confirm and "dupes" in parts and "index" not in parts:
+            conn.execute("DELETE FROM moves")  # nothing left to undo
+            conn.commit()
+        conn.close()
+
+    if "dupes" in parts:
+        print(f"\n--dupes PERMANENTLY DELETES the {use['dupes']['files']} files in "
+              f"{use['dupes']['path']}.")
+    if "index" in parts and "dupes" not in parts and pending and use["dupes"]["files"]:
+        print(f"\nnote: removing the index forgets where {pending} moved files came from, "
+              "so `undo` will no longer work. They stay in _dupes, with their original "
+              "sub-folders, and can still be moved back by hand.")
+    if not args.confirm:
+        print(f"\nDry run: would remove {', '.join(parts)}. Re-run with --confirm.")
+        return 0
+    freed = clean.remove(root, parts)
+    print(f"\nRemoved {', '.join(parts)}: {_human_bytes(freed)} freed.")
+    return 0
+
+
+def cmd_auto(args: argparse.Namespace) -> int:
+    """scan -> settings -> pick -> report in one go. Moves and fixes nothing."""
+    args.skip_metadata = args.skip_perceptual = False
+    args.redo = False
+    for step in (cmd_scan, cmd_settings, cmd_pick, cmd_report):
+        print(f"\n=== {step.__name__[4:]} ===")
+        rc = step(args)
+        if rc:
+            return rc
+    print("\nNext: open the report, then `apply --confirm` to move duplicates "
+          "and `fix` to write colour-corrected copies.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="photo-dedup",
@@ -201,17 +373,37 @@ def build_parser() -> argparse.ArgumentParser:
     scan_p.add_argument("--skip-perceptual", action="store_true",
                         help="skip perceptual hashing + near-dup grouping (exact dupes only)")
     scan_p.set_defaults(func=cmd_scan)
-    with_root(sub.add_parser("decide", help="stage 5: AI adjudication of unresolved groups")).set_defaults(
+    with_root(sub.add_parser("decide", help="stage 5: AI adjudication of unresolved groups (not implemented; use pick)")).set_defaults(
         func=_not_yet("decide", 4)
     )
     with_root(sub.add_parser("report", help="render report.html / manifest.json")).set_defaults(
         func=cmd_report
     )
-    with_root(sub.add_parser("apply", help="move non-keepers into <root>/_dupes/")).set_defaults(
-        func=_not_yet("apply", 5)
+    with_root(sub.add_parser("settings", help="report camera settings and flag unusual ones")).set_defaults(
+        func=cmd_settings
     )
-    with_root(sub.add_parser("undo", help="reverse the last apply")).set_defaults(
-        func=_not_yet("undo", 5)
+    pick_p = with_root(sub.add_parser("pick", help="choose the best shot per group locally (eyes open, sharpness)"))
+    pick_p.add_argument("--redo", action="store_true",
+                        help="discard earlier picks and choose again")
+    pick_p.set_defaults(func=cmd_pick)
+    fix_p = with_root(sub.add_parser("fix", help="write colour-corrected copies of kept photos into <root>/_fixed/"))
+    fix_p.add_argument("--strength", type=float, default=0.6,
+                       help="how far to correct photos taken on auto white balance, 0-1 (default 0.6)")
+    fix_p.add_argument("--force", action="store_true", help="redo photos already fixed")
+    fix_p.set_defaults(func=cmd_fix)
+    apply_p = with_root(sub.add_parser("apply", help="move non-keepers into <root>/_dupes/ (dry run by default)"))
+    apply_p.add_argument("--confirm", action="store_true", help="actually move the files")
+    apply_p.set_defaults(func=cmd_apply)
+    with_root(sub.add_parser("undo", help="reverse the last apply")).set_defaults(func=cmd_undo)
+    clean_p = with_root(sub.add_parser("clean", help="show / remove what the tool left in the folder (dry run by default)"))
+    clean_p.add_argument("--cache", action="store_true", help="remove previews + thumbnails (always safe)")
+    clean_p.add_argument("--dupes", action="store_true", help="permanently delete the _dupes folder")
+    clean_p.add_argument("--index", action="store_true", help="remove the index, report and undo history")
+    clean_p.add_argument("--all", action="store_true", help="cache + dupes + index")
+    clean_p.add_argument("--confirm", action="store_true", help="actually delete")
+    clean_p.set_defaults(func=cmd_clean)
+    with_root(sub.add_parser("auto", help="scan + settings + pick + report (changes nothing)")).set_defaults(
+        func=cmd_auto
     )
     sub.add_parser("doctor", help="verify the runtime environment").set_defaults(func=cmd_doctor)
 

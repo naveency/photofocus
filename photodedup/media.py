@@ -8,6 +8,8 @@ from photodedup.db import DB_DIRNAME
 
 # Folder (relative to root) where `apply` moves duplicates. Never scanned.
 DUPES_DIRNAME = "_dupes"
+# Folder (relative to root) where `fix` writes colour-corrected copies. Never scanned.
+FIXED_DIRNAME = "_fixed"
 
 RAW_EXTS = {
     "cr2", "cr3", "crw",          # Canon
@@ -29,7 +31,7 @@ VIDEO_EXTS = {
 }
 
 # Directories never descended into.
-_SKIP_DIRS = {DB_DIRNAME, DUPES_DIRNAME, "@eaDir", ".thumbnails"}
+_SKIP_DIRS = {DB_DIRNAME, DUPES_DIRNAME, FIXED_DIRNAME, "@eaDir", ".thumbnails"}
 
 
 def kind_for_ext(ext: str) -> str | None:

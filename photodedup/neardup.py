@@ -193,8 +193,16 @@ def _rule_photo_component(conn, members):
     nonraws = [m for m in members if m["kind"] != "raw"]
     ids = [m["id"] for m in members]
 
+    # Hashes this close don't prove it's one picture: consecutive frames of a posed
+    # burst can differ only in someone's eyes. Count distinct shots (a RAW and its
+    # JPEG share a filename stem) and only auto-resolve what is clearly one shot.
+    stems = {m["rel_path"].rsplit("/", 1)[-1].rsplit(".", 1)[0].lower() for m in members}
+    times = {m["t"] for m in members if m["t"] is not None}
+    sizes = [m["res"] for m in members]
+    resized_copies = len(times) <= 1 and len(set(sizes)) == len(sizes)
+
     # RAW + JPEG twin of the same shot.
-    if identical and raws and nonraws:
+    if identical and raws and nonraws and len(stems) == 1:
         policy = RAW_JPEG_POLICY
         if policy == "keep_both":
             roles = {i: "keep_both" for i in ids}
@@ -213,13 +221,13 @@ def _rule_photo_component(conn, members):
         return
 
     # Same frame at different size/quality, all the same rawness -> auto keeper.
-    if identical and not raws:
+    if identical and not raws and resized_copies:
         keeper = _best(members)
         roles = {i: ("keeper" if i == keeper["id"] else "move") for i in ids}
         _emit(conn, "near", f"same image, different size/quality ({spread})", roles, members)
         return
 
-    # Genuine burst or otherwise ambiguous -> defer to the AI stage.
+    # Genuine burst or otherwise ambiguous -> defer to the pick (or AI) stage.
     roles = {i: "undecided" for i in ids}
     _emit(conn, "near", f"visually similar - deferred to AI ({spread})", roles, members)
 

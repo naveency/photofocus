@@ -8,6 +8,7 @@ fallback when a RAW has no usable embedded preview."""
 
 from __future__ import annotations
 
+import io
 import subprocess
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from photodedup.db import DB_DIRNAME
 
 _PREVIEW_TAGS = ("JpgFromRaw", "PreviewImage", "ThumbnailImage")
 _MAX_SHARP = 512  # downscale longest edge before Laplacian, for speed
+_PREVIEW_EDGE = 2048  # long edge of cached RAW previews (matches face analysis)
 
 
 def _cache_dir(root: Path) -> Path:
@@ -44,15 +46,29 @@ def _extract_raw_preview(abs_path: Path, dest: Path) -> bool:
             capture_output=True, timeout=120,
         )
         if out.stdout and len(out.stdout) > 1000:  # ignore tiny/empty thumbs
-            dest.write_bytes(out.stdout)
-            return True
+            # Embedded previews can be full sensor resolution (several MB each).
+            # Hashing, face analysis and thumbnails need far less, so the cache
+            # keeps a reduced copy: a large library would otherwise cost gigabytes.
+            try:
+                im = Image.open(io.BytesIO(out.stdout))
+                im.draft("RGB", (_PREVIEW_EDGE, _PREVIEW_EDGE))
+                im = im.convert("RGB")
+                im.thumbnail((_PREVIEW_EDGE, _PREVIEW_EDGE))
+                im.save(dest, "JPEG", quality=85)
+                return True
+            except Exception:  # noqa: BLE001
+                continue  # corrupt preview: try the next tag
     # Fallback: full libraw decode (slow) → half-size RGB → JPEG.
     try:
         import rawpy
 
         with rawpy.imread(str(abs_path)) as raw:
-            rgb = raw.postprocess(half_size=True, no_auto_bright=True)
-        Image.fromarray(rgb).save(dest, "JPEG", quality=90)
+            # user_flip=0 keeps sensor orientation, like an embedded preview, so
+            # load_upright() can apply the EXIF orientation uniformly.
+            rgb = raw.postprocess(half_size=True, no_auto_bright=True, user_flip=0)
+        im = Image.fromarray(rgb)
+        im.thumbnail((_PREVIEW_EDGE, _PREVIEW_EDGE))
+        im.save(dest, "JPEG", quality=85)
         return True
     except Exception:  # noqa: BLE001
         return False
@@ -100,3 +116,66 @@ def sharpness(img: Image.Image) -> float:
     g.thumbnail((_MAX_SHARP, _MAX_SHARP))
     arr = np.asarray(g, dtype=np.uint8)
     return float(cv2.Laplacian(arr, cv2.CV_64F).var())
+
+
+# EXIF orientation -> the Pillow transpose that turns the pixels upright.
+_ORIENT = {
+    2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180,
+    4: Image.Transpose.FLIP_TOP_BOTTOM, 5: Image.Transpose.TRANSPOSE,
+    6: Image.Transpose.ROTATE_270, 7: Image.Transpose.TRANSVERSE,
+    8: Image.Transpose.ROTATE_90,
+}
+
+
+def load_upright(root: Path, file_id: int, rel_path: str, kind: str,
+                 orientation: int | None, max_edge: int | None = None) -> Image.Image | None:
+    """RGB image turned upright, optionally shrunk so its long edge is <= max_edge.
+
+    Face detection and report thumbnails need upright pixels. A normal image file
+    carries its own EXIF orientation; a RAW's extracted preview does not, so the
+    orientation recorded by the `settings` stage is applied instead."""
+    from PIL import ImageOps
+
+    try:
+        if kind == "raw":
+            pv = preview_path(root, file_id)
+            if not pv.exists() and not _extract_raw_preview(root / rel_path, pv):
+                return None
+            im = Image.open(pv)
+        else:
+            im = Image.open(root / rel_path)
+        if max_edge:
+            im.draft("RGB", (max_edge, max_edge))  # fast reduced JPEG decode
+        if kind == "raw":
+            im = im.convert("RGB")
+            if orientation in _ORIENT:
+                im = im.transpose(_ORIENT[orientation])
+        else:
+            im = ImageOps.exif_transpose(im).convert("RGB")
+        if max_edge:
+            im.thumbnail((max_edge, max_edge))
+        return im
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def thumb_rel(root: Path, file_id: int, rel_path: str, kind: str,
+              orientation: int | None, edge: int = 360) -> str | None:
+    """Ensure a small upright thumbnail exists; return its path relative to the
+    .photo-dedup directory (where report.html lives), or None if undecodable."""
+    d = root / DB_DIRNAME / "cache" / "thumbs"
+    d.mkdir(parents=True, exist_ok=True)
+    dest = d / f"{file_id}.jpg"
+    if not dest.exists():
+        if kind == "video":
+            pv = preview_path(root, file_id)
+            if not pv.exists():
+                return None
+            im = Image.open(pv).convert("RGB")
+            im.thumbnail((edge, edge))
+        else:
+            im = load_upright(root, file_id, rel_path, kind, orientation, edge)
+        if im is None:
+            return None
+        im.save(dest, "JPEG", quality=80)
+    return f"cache/thumbs/{file_id}.jpg"

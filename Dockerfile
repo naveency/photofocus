@@ -21,6 +21,7 @@ FROM python:3.13-slim-bookworm
 # rawpy / opencv / Pillow / pillow-heif all ship manylinux wheels, so no compiler.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libimage-exiftool-perl ffmpeg curl ca-certificates gnupg \
+        libgl1 libegl1 libgles2 libglib2.0-0 libportaudio2 \
     && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*
@@ -33,10 +34,23 @@ RUN useradd --create-home --uid 10001 app
 ENV HOME=/home/app
 WORKDIR /app
 
-# Install Python deps first (better layer caching), then the package itself.
+# Face models for the `pick` stage, baked in so it runs with no network:
+#   YuNet (OpenCV zoo)         — face detector, finds small faces in group shots
+#   MediaPipe Face Landmarker  — per-face eye-blink scores
+ENV PHOTODEDUP_MODELS=/opt/photodedup-models
+RUN mkdir -p $PHOTODEDUP_MODELS \
+    && curl -fsSL -o $PHOTODEDUP_MODELS/face_detection_yunet_2023mar.onnx \
+        https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx \
+    && curl -fsSL -o $PHOTODEDUP_MODELS/face_landmarker.task \
+        https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+
+# Install Python deps first against a stub package (so code edits don't re-download
+# the heavy wheels), then the package itself.
 COPY pyproject.toml /app/pyproject.toml
+RUN mkdir -p /app/photodedup && touch /app/photodedup/__init__.py \
+    && pip install --no-cache-dir . && pip uninstall -y photo-dedup
 COPY photodedup /app/photodedup
-RUN pip install --no-cache-dir . \
+RUN pip install --no-cache-dir --no-deps . \
     && chown -R app:app /app
 
 # Pre-create the creds mount point owned by app (Docker would otherwise create

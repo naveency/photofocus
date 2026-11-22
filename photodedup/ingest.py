@@ -41,7 +41,8 @@ def ingest(conn, root: Path) -> dict:
                 (st.st_size, st.st_mtime, kind, ext, time.time(), fid),
             )
             conn.execute("DELETE FROM meta WHERE file_id=?", (fid,))
-            conn.execute("DELETE FROM hashes WHERE file_id=?", (fid,))
+            for t in ("hashes", "settings", "quality", "fixes"):
+                conn.execute(f"DELETE FROM {t} WHERE file_id=?", (fid,))
             changed += 1
         else:
             unchanged += 1
