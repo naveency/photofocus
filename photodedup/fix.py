@@ -341,15 +341,40 @@ def _dest_rel(rel_path: str, keep_ext: bool) -> str:
     return str(PurePosixPath(FIXED_DIRNAME) / p.parent / name)
 
 
-def _kept_videos(conn) -> list[dict]:
-    """Videos being kept, without Live Photo clips: those belong to their still
-    and would show up in an album as stray three-second videos."""
+def _marked_live(root: Path, videos: list[dict]) -> set[int]:
+    """Ids of the videos an iPhone recorded as the moving half of a Live Photo.
+    Apple writes a ContentIdentifier into such a clip and into its still; an
+    ordinary video has none."""
+    out: set[int] = set()
+    for i in range(0, len(videos), 100):
+        ids = {str(root / v["rel_path"]): v["id"] for v in videos[i:i + 100]}
+        res = subprocess.run(["exiftool", "-j", "-q", "-fast", "-ContentIdentifier", *ids],
+                             capture_output=True, text=True, timeout=600)
+        try:
+            recs = json.loads(res.stdout) if res.stdout.strip() else []
+        except ValueError:
+            recs = []
+        out |= {ids[r["SourceFile"]] for r in recs
+                if r.get("ContentIdentifier") and r.get("SourceFile") in ids}
+    return out
+
+
+def _kept_videos(conn, root: Path) -> tuple[list[dict], list[dict]]:
+    """(videos to copy, Live Photo clips to leave out) among the videos being
+    kept. A clip belongs to its still and would show up in an album as a stray
+    three-second video. It is recognised by sharing a name with a photo or, when
+    the photo is elsewhere (renamed, or moved to _dupes), by Apple's marker."""
     moved = {r["file_id"] for r in conn.execute(
         "SELECT file_id FROM group_members WHERE role='move'")}
-    live = neardup.companion_videos(conn)
-    return [dict(r) for r in conn.execute(
-                "SELECT id, rel_path FROM files WHERE kind='video' ORDER BY rel_path")
-            if r["id"] not in moved and r["id"] not in live]
+    rows = [dict(r) for r in conn.execute(
+                "SELECT f.id, f.rel_path, m.duration FROM files f "
+                "LEFT JOIN meta m ON m.file_id=f.id WHERE f.kind='video' ORDER BY f.rel_path")
+            if r["id"] not in moved]
+    live = set(neardup.companion_videos(conn))
+    short = [v for v in rows if v["id"] not in live
+             and (v["duration"] is None or v["duration"] <= neardup.LIVE_MAX_DURATION)]
+    live |= _marked_live(root, short)
+    return ([v for v in rows if v["id"] not in live], [v for v in rows if v["id"] in live])
 
 
 # --- previews for the report ---------------------------------------------------
@@ -460,9 +485,10 @@ def preview(conn, root: Path, file_ids: set[int], strength: float = AWB_STRENGTH
 def run(conn, root: Path, strength: float = AWB_STRENGTH, force: bool = False,
         progress=None) -> dict:
     items = _candidates(conn)
-    videos = _kept_videos(conn)
+    videos, clips = _kept_videos(conn, root)
     stats = {"shots": len(items), "developed": 0, "corrected": 0, "copied": 0,
-             "skipped": 0, "failed": 0, "videos": len(videos), "videos_copied": 0, "videos_skipped": 0}
+             "skipped": 0, "failed": 0, "videos": len(videos), "videos_copied": 0,
+             "videos_skipped": 0, "live_clips": len(clips), "live_removed": 0}
     done = {r["file_id"]: r["out_path"] for r in conn.execute("SELECT file_id, out_path FROM fixes")}
     total = len(items) * 2 + len(videos)
     step = 0
@@ -555,4 +581,15 @@ def run(conn, root: Path, strength: float = AWB_STRENGTH, force: bool = False,
             print(f"\n  failed: {v['rel_path']} ({e})")
         if progress:
             progress(step, total)
+
+    # A clip copied here by an earlier run is taken out again. Only an exact
+    # copy goes, and the clip itself is still in the original folder.
+    for v in clips:
+        src, dest = root / v["rel_path"], root / FIXED_DIRNAME / v["rel_path"]
+        try:
+            if dest.is_file() and dest.stat().st_size == src.stat().st_size:
+                dest.unlink()
+                stats["live_removed"] += 1
+        except OSError:
+            pass
     return stats

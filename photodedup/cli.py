@@ -249,6 +249,9 @@ def cmd_fix(args: argparse.Namespace) -> int:
     if st["videos"]:
         print(f"{st['videos']} videos: {st['videos_copied']} copied, "
               f"{st['videos_skipped']} already there")
+    if st["live_clips"]:
+        print(f"{st['live_clips']} Live Photo clips left out (they stay in the original folder)"
+              + (f", {st['live_removed']} removed from an earlier run" if st["live_removed"] else ""))
     print(f"  {root / FIXED_DIRNAME}")
     return 1 if st["failed"] else 0
 

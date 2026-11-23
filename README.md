@@ -89,7 +89,9 @@ Photos or Amazon Photos as it is:
   (`IMG_1234.CR3` and `IMG_1234.HEIC` both become `IMG_1234_wb.jpg`).
 - A photo that needed no correction is an exact copy under its original name.
 - Kept videos are exact copies. Live Photo clips (the few-second `.MOV` beside an
-  iPhone photo) are left out; they stay with their still in the original folder.
+  iPhone photo) are left out; they stay in the original folder. A clip is
+  recognised by sharing a name with a photo, or by the marker the iPhone writes
+  into it when its photo is not beside it.
 
 RAW files and the originals of corrected photos are not in `_fixed/`. Videos are
 copied, not moved, so they take their space twice until one copy is deleted.
