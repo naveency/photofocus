@@ -20,6 +20,7 @@ When a shot exists as both RAW and JPEG, only the RAW is developed."""
 
 from __future__ import annotations
 
+import json
 import math
 import shutil
 import subprocess
@@ -31,6 +32,7 @@ from PIL import Image
 
 from photodedup import imaging  # noqa: F401 - importing it registers the HEIC opener
 from photodedup import neardup
+from photodedup.db import DB_DIRNAME
 from photodedup.media import FIXED_DIRNAME
 from photodedup.settings import is_auto_wb
 
@@ -117,7 +119,7 @@ def _candidates(conn) -> list[dict]:
         "SELECT file_id FROM group_members WHERE role='move'")}
     rows = conn.execute(
         "SELECT f.id, f.rel_path, f.kind, f.ext, m.capture_time, m.camera, "
-        "       s.wb_mode, s.color_temp, s.exposure_comp "
+        "       s.wb_mode, s.color_temp, s.exposure_comp, s.orientation "
         "FROM files f LEFT JOIN meta m ON m.file_id=f.id "
         "LEFT JOIN settings s ON s.file_id=f.id WHERE f.kind IN ('image','raw')"
     ).fetchall()
@@ -234,14 +236,16 @@ def _brightness_target(preview: Path | None, exposure_comp: float | None) -> flo
     return target
 
 
-def _develop_raw(src: Path, dest: Path, target: tuple[float, float],
-                 preview: Path | None = None, exposure_comp: float | None = None) -> None:
+def _render_raw(src: Path, target: tuple[float, float], preview: Path | None = None,
+                exposure_comp: float | None = None, half_size: bool = False) -> np.ndarray:
+    """Develop a RAW with the given white balance into upright 8-bit RGB.
+    `half_size` is the quick, quarter-resolution conversion used for previews."""
     import rawpy
 
     with rawpy.imread(str(src)) as raw:
         rgb = raw.postprocess(
             user_wb=[math.exp(target[0]), 1.0, math.exp(target[1]), 1.0],
-            gamma=(2.4, 12.92), output_bps=16,
+            gamma=(2.4, 12.92), output_bps=16, half_size=half_size,
             no_auto_bright=False, auto_bright_thr=0.001,
         )
     # A plain RAW conversion has no camera tone curve and comes out darker than
@@ -253,7 +257,12 @@ def _develop_raw(src: Path, dest: Path, target: tuple[float, float],
     if want and 0.02 < have < 0.98 and 0.02 < want < 0.98:
         gamma = float(np.clip(math.log(want) / math.log(have), 0.5, 1.4))
     lut = np.round(np.power(np.arange(65536, dtype=np.float64) / 65535.0, gamma) * 255.0).astype(np.uint8)
-    rgb = lut[rgb]
+    return lut[rgb]
+
+
+def _develop_raw(src: Path, dest: Path, target: tuple[float, float],
+                 preview: Path | None = None, exposure_comp: float | None = None) -> None:
+    rgb = _render_raw(src, target, preview, exposure_comp)
     dest.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(rgb).save(dest, "JPEG", quality=_JPEG_QUALITY, subsampling=0)
     # Carry over date, camera and lens details. Pixels are already upright.
@@ -283,20 +292,24 @@ def _estimate_image(path: Path, auto: bool, strength: float) -> tuple[tuple[floa
                                       else "camera WB setting corrected (limited: JPEG)")
 
 
-def _correct_image(src: Path, dest: Path, gains: tuple[float, float]) -> None:
+def _apply_gains(rgb: Image.Image, gains: tuple[float, float]) -> Image.Image:
+    """Apply (log red, log blue) gains to an RGB image in linear light."""
     lr = float(np.clip(gains[0], -_JPEG_MAX_LOG, _JPEG_MAX_LOG))
     lb = float(np.clip(gains[1], -_JPEG_MAX_LOG, _JPEG_MAX_LOG))
     g = np.array([math.exp(lr), 1.0, math.exp(lb)], dtype=np.float64)
     g /= 0.2126 * g[0] + 0.7152 * g[1] + 0.0722 * g[2]  # keep overall brightness
     lin = _srgb_to_linear(np.arange(256, dtype=np.float32) / 255.0)
+    bands = []
+    for band, gain in zip(rgb.split(), g):
+        lut = np.round(_linear_to_srgb(lin * gain) * 255.0).astype(np.uint8)
+        bands.append(band.point(lut.tolist()))
+    return Image.merge("RGB", bands)
+
+
+def _correct_image(src: Path, dest: Path, gains: tuple[float, float]) -> None:
     with Image.open(src) as im:
         exif, icc = im.info.get("exif"), im.info.get("icc_profile")
-        rgb = im.convert("RGB")
-        bands = []
-        for band, gain in zip(rgb.split(), g):
-            lut = np.round(_linear_to_srgb(lin * gain) * 255.0).astype(np.uint8)
-            bands.append(band.point(lut.tolist()))
-        out = Image.merge("RGB", bands)
+        out = _apply_gains(im.convert("RGB"), gains)
     dest.parent.mkdir(parents=True, exist_ok=True)
     extra = {k: v for k, v in (("exif", exif), ("icc_profile", icc)) if v}
     out.save(dest, "JPEG", quality=_JPEG_QUALITY, subsampling=0, **extra)
@@ -317,6 +330,111 @@ def _dest_rel(rel_path: str, keep_ext: bool) -> str:
     p = PurePosixPath(rel_path)
     name = p.name if keep_ext else p.stem + ".jpg"
     return str(PurePosixPath(FIXED_DIRNAME) / p.parent / name)
+
+
+# --- previews for the report ---------------------------------------------------
+
+PREVIEW_EDGE = 2048  # long edge of the corrected copy the report viewer shows
+
+
+def _ensure_estimates(root: Path, scene: list[dict], strength: float) -> None:
+    for x in scene:
+        if "est" in x:
+            continue
+        auto = is_auto_wb(x["wb_mode"])
+        try:
+            estimate = _estimate_raw if x["kind"] == "raw" else _estimate_image
+            x["est"], x["note"] = estimate(root / x["rel_path"], auto, strength)
+        except Exception as e:  # noqa: BLE001
+            x["est"], x["note"] = None, f"unreadable: {e}"
+    _settle(scene)
+
+
+def _preview_image(root: Path, it: dict, scene: list[dict], strength: float,
+                   fixed_row) -> tuple[Image.Image | None, dict]:
+    """(corrected image or None when nothing changes, details for the report)."""
+    from PIL import ImageOps
+
+    if fixed_row is not None:  # `fix` already ran: show exactly what it wrote
+        note = fixed_row["note"] or ""
+        info = {"gain_r": fixed_row["gain_r"], "gain_b": fixed_row["gain_b"], "note": note}
+        if note.endswith("copied unchanged"):
+            return None, info
+        with Image.open(root / fixed_row["out_path"]) as im:
+            im.draft("RGB", (PREVIEW_EDGE, PREVIEW_EDGE))
+            return ImageOps.exif_transpose(im).convert("RGB"), info
+
+    _ensure_estimates(root, scene, strength)
+    final = it.get("final")
+    if final is None:
+        return None, {"note": it["note"]}
+    info = {"gain_r": math.exp(final[0]), "gain_b": math.exp(final[1]), "note": it["note"]}
+    if it["kind"] == "raw":
+        rgb = _render_raw(root / it["rel_path"], final, _raw_preview(root, it),
+                          it["exposure_comp"], half_size=True)
+        return Image.fromarray(rgb), info
+    if max(abs(final[0]), abs(final[1])) < _NEGLIGIBLE:
+        return None, info | {"note": "already neutral"}
+    im = imaging.load_upright(root, it["id"], it["rel_path"], it["kind"], it["orientation"],
+                              PREVIEW_EDGE)
+    if im is None:
+        raise RuntimeError("unreadable")
+    return _apply_gains(im, final), info
+
+
+def preview(conn, root: Path, file_ids: set[int], strength: float = AWB_STRENGTH,
+            progress=None) -> dict[int, dict]:
+    """Corrected JPEG copies of the given kept photos for the report, written to
+    the cache only (nothing goes to _fixed). They show what `fix` would write, or
+    what it did write if it has already run.
+
+    Returns {file_id: {changed, note, gain_r, gain_b, view, thumb, fixed}} with
+    paths relative to the .photo-dedup directory. A shot that exists as RAW and
+    JPEG appears once, under its RAW."""
+    d = root / DB_DIRNAME / "cache" / "wb"
+    d.mkdir(parents=True, exist_ok=True)
+    fixed = {r["file_id"]: r for r in conn.execute(
+        "SELECT file_id, out_path, gain_r, gain_b, note FROM fixes")}
+    wanted = [(it, scene) for scene in _scenes(_candidates(conn))
+              for it in scene if it["id"] in file_ids]
+    out: dict[int, dict] = {}
+    for n, (it, scene) in enumerate(wanted, 1):
+        fid = it["id"]
+        view, thumb, meta = d / f"{fid}.jpg", d / f"{fid}_t.jpg", d / f"{fid}.json"
+        row = fixed.get(fid)
+        if row is not None and not (root / row["out_path"]).exists():
+            row = None
+        # What the cached copy depends on; anything else means render it again.
+        sig = ({"fixed": row["out_path"], "mtime": (root / row["out_path"]).stat().st_mtime}
+               if row is not None else {"strength": strength, "scene": [x["id"] for x in scene]})
+        res = None
+        try:
+            saved = json.loads(meta.read_text(encoding="utf-8"))
+            if saved.get("sig") == sig and (not saved["changed"] or (view.exists() and thumb.exists())):
+                res = saved
+        except (OSError, ValueError, KeyError):
+            pass
+        if res is None:
+            try:
+                im, res = _preview_image(root, it, scene, strength, row)
+                res["changed"] = im is not None
+                if im is not None:
+                    im.thumbnail((PREVIEW_EDGE, PREVIEW_EDGE))
+                    im.save(view, "JPEG", quality=88)
+                    im.thumbnail((360, 360))
+                    im.save(thumb, "JPEG", quality=80)
+                meta.write_text(json.dumps(res | {"sig": sig}), encoding="utf-8")
+            except Exception as e:  # noqa: BLE001
+                res = {"changed": False, "note": f"no preview ({e})"}
+        out[fid] = {
+            "changed": res["changed"], "note": res.get("note") or "",
+            "gain_r": res.get("gain_r"), "gain_b": res.get("gain_b"),
+            "view": f"cache/wb/{fid}.jpg", "thumb": f"cache/wb/{fid}_t.jpg",
+            "fixed": row["out_path"] if row is not None else None,
+        }
+        if progress:
+            progress(n, len(wanted))
+    return out
 
 
 def run(conn, root: Path, strength: float = AWB_STRENGTH, force: bool = False,

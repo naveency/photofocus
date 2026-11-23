@@ -183,7 +183,8 @@ def cmd_report(args: argparse.Namespace) -> int:
 
     root = _resolve_root(args.root)
     conn = db.connect(root)
-    data = report.write(conn, root)
+    strength = None if getattr(args, "no_wb", False) else getattr(args, "strength", 0.6)
+    data = report.write(conn, root, wb_strength=strength, progress=_bar("white balance"))
     conn.close()
     s = data["summary"]
     print(f"{s['total_files']} files, {s['groups']} duplicate groups, "
@@ -378,9 +379,13 @@ def build_parser() -> argparse.ArgumentParser:
     with_root(sub.add_parser("decide", help="stage 5: AI adjudication of unresolved groups (not implemented; use pick)")).set_defaults(
         func=_not_yet("decide", 4)
     )
-    with_root(sub.add_parser("report", help="render report.html / manifest.json")).set_defaults(
-        func=cmd_report
-    )
+    report_p = with_root(sub.add_parser("report", help="render report.html / manifest.json"))
+    report_p.add_argument("--strength", type=float, default=0.6,
+                          help="strength of the white-balance previews, 0-1 (default 0.6); "
+                               "pass the same value to `fix`")
+    report_p.add_argument("--no-wb", action="store_true",
+                          help="leave out the white-balance previews")
+    report_p.set_defaults(func=cmd_report)
     with_root(sub.add_parser("settings", help="report camera settings and flag unusual ones")).set_defaults(
         func=cmd_settings
     )

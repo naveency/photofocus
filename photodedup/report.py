@@ -117,7 +117,8 @@ button:hover{background:#f0f0f0} button.on{background:#222;color:#fff;border-col
 .card img{width:100%;height:180px;object-fit:contain;background:#111;border-radius:.2rem;display:block}
 .card .noimg{height:180px;display:flex;align-items:center;justify-content:center;background:#eee;color:#888}
 .keeper{border-color:#2e7d32} .move{border-color:#c62828} .keep_both{border-color:#1565c0}
-.undecided{border-color:#f9a825}
+.undecided{border-color:#f9a825} .wb{border-color:#7b1fa2}
+.tag.wb{background:#7b1fa2;color:#fff} #lbstrip img.wb{border-color:#ab47bc}
 .tag{display:inline-block;padding:.05rem .4rem;border-radius:.3rem;font-size:11px;background:#eee;margin-right:.3rem}
 .tag.keeper{background:#2e7d32;color:#fff} .tag.move{background:#c62828;color:#fff}
 .tag.keep_both{background:#1565c0;color:#fff} .tag.undecided{background:#f9a825;color:#222}
@@ -162,7 +163,7 @@ _JS = """
     else{vid.hidden=true; vid.removeAttribute('src'); img.hidden=false; img.src=d.view||''; img.alt=d.name;}
     cap.innerHTML='<b>'+g.dataset.title+'</b> &middot; '+(ci+1)+' of '+cs.length+' &middot; '+
       '<span class="tag '+d.role+'">'+d.rolelabel+'</span> '+esc(d.name)+' &middot; '+d.info;
-    orig.href=d.orig; orig.textContent=d.video?'Open video file':'Open original file';
+    orig.href=d.orig; orig.textContent=d.origlabel||(d.video?'Open video file':'Open original file');
     strip.innerHTML='';
     cs.forEach(function(x,i){
       var t=document.createElement('img'); t.src=x.dataset.thumb||''; t.title=x.dataset.name;
@@ -263,7 +264,45 @@ def _card(m: dict) -> str:
         f"{'<span class=tag>video</span>' if video else ''}</div>"
         f"<div>{html.escape(m['rel_path'])}</div>"
         f"<div class='muted'>{dims}{_human_bytes(m['size'] or 0)}</div>"
-        f"<div>{eyes}</div></button>"
+        f"<div>{eyes}</div>{_wb_line(m)}</button>"
+    )
+
+
+def _wb_gains(wb: dict) -> str:
+    if not wb.get("gain_r") or not wb.get("gain_b"):
+        return ""
+    return f"red &times;{wb['gain_r']:.2f}, blue &times;{wb['gain_b']:.2f}"
+
+
+def _wb_line(m: dict) -> str:
+    """On a kept photo's own card: why it has no corrected version beside it."""
+    wb = m.get("wb")
+    if not wb or wb["changed"]:
+        return ""
+    return f"<div class='muted'>white balance: {html.escape(wb['note'] or 'unchanged')}</div>"
+
+
+def _wb_card(m: dict) -> str:
+    """The white-balance-corrected version of a kept photo, as its own card so it
+    sits next to the original in the group and in the viewer's filmstrip."""
+    esc = lambda v: html.escape(str(v), quote=True)  # noqa: E731
+    wb = m["wb"]
+    done = bool(wb["fixed"])
+    gains = _wb_gains(wb)
+    detail = " &middot; ".join(x for x in (gains, html.escape(wb["note"])) if x)
+    status = (f"written by fix: {html.escape(wb['fixed'])}" if done
+              else "preview only, run fix to write it")
+    link = f"../{quote(wb['fixed'])}" if done else wb["view"]
+    return (
+        f"<button type='button' class='card wb' data-role='wb' "
+        f"data-rolelabel='keep, white balance fixed' data-name='{esc(m['rel_path'])}' "
+        f"data-thumb='{esc(wb['thumb'])}' data-view='{esc(wb['view'])}' "
+        f"data-orig='{esc(link)}' data-origlabel='{'Open corrected file' if done else 'Open preview'}' "
+        f"data-info='{esc(detail + ' &middot; ' + status)}' data-video=''>"
+        f"<img loading='lazy' src='{esc(wb['thumb'])}' alt=''>"
+        f"<div><span class='tag wb'>keep, white balance fixed</span></div>"
+        f"<div>{html.escape(m['rel_path'])}</div>"
+        f"<div class='muted'>{detail}</div><div class='muted'>{status}</div></button>"
     )
 
 
@@ -293,6 +332,11 @@ def _render_html(data: dict) -> str:
                  "its group. In the viewer: &larr; &rarr; step through photos, &uarr; &darr; "
                  "change group, click the photo to zoom, Esc to close. Green border = kept, "
                  "red = will move to _dupes.</p>")
+    if data.get("wb_strength") is not None:
+        parts.append("<p class='hint'>Purple border = the kept photo with its white balance "
+                     "corrected. It sits right after the original, so &larr; &rarr; in the viewer "
+                     "flips between the two. Previews show what <code>fix</code> would write "
+                     f"at strength {data['wb_strength']:g}; originals are never changed.</p>")
 
     st = data.get("settings")
     if st:
@@ -325,7 +369,10 @@ def _render_html(data: dict) -> str:
             f"<h3>{title} &middot; {_KIND_LABEL.get(kind, kind)} &middot; "
             f"{len(g['members'])} files, {moves} to move</h3>"
             f"<div class='reason'>{html.escape(g['reason'] or '')}</div><div class='cards'>")
-        parts.extend(_card(m) for m in g["members"])
+        for m in g["members"]:
+            parts.append(_card(m))
+            if m.get("wb") and m["wb"]["changed"]:
+                parts.append(_wb_card(m))
         parts.append("</div></section>")
 
     if data.get("fixes"):
@@ -351,8 +398,11 @@ def _render_html(data: dict) -> str:
     return "".join(parts)
 
 
-def write(conn, root: Path) -> dict:
-    """Write report.html + manifest.json. Returns the manifest dict."""
+def write(conn, root: Path, wb_strength: float | None = 0.6, progress=None) -> dict:
+    """Write report.html + manifest.json. Returns the manifest dict.
+
+    Unless `wb_strength` is None, every kept photo in a group also gets a
+    white-balance-corrected preview next to it."""
     data = collect(conn)
     out_dir = root / DB_DIRNAME
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -366,5 +416,16 @@ def write(conn, root: Path) -> dict:
             m["thumb"] = imaging.thumb_rel(*args)
             m["view"] = (m["thumb"] if m["file_kind"] == "video"
                          else imaging.thumb_rel(*args, edge=VIEW_EDGE, folder="view"))
+    data["wb_strength"] = wb_strength
+    if wb_strength is not None:
+        from photodedup import fix
+
+        kept = {m["file_id"] for g in data["groups"] for m in g["members"]
+                if m["role"] in ("keeper", "keep_both") and m["file_kind"] != "video"}
+        previews = fix.preview(conn, root, kept, wb_strength, progress) if kept else {}
+        for g in data["groups"]:
+            for m in g["members"]:
+                if m["role"] in ("keeper", "keep_both"):
+                    m["wb"] = previews.get(m["file_id"])
     (out_dir / "report.html").write_text(_render_html(data), encoding="utf-8")
     return data
