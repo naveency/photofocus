@@ -36,7 +36,7 @@ apart from adding the `.photo-dedup` index.
 | `report` | Write `report.html` and `manifest.json`. The report shows every group as thumbnails with the keeper marked; click a photo for a large viewer (arrow keys step through photos and groups, click to zoom). It displays JPEG copies, so HEIC and RAW photos are viewable in any browser. Next to every kept photo it shows a white-balance-corrected preview (purple border) of what `fix` would write, so you can judge the correction before running it; `--strength 0-1` sets the preview strength, `--no-wb` leaves the previews out. |
 | `apply` | Move non-keepers to `_dupes/`. Dry run unless `--confirm`. |
 | `undo` | Reverse the last `apply`. |
-| `fix` | Write a colour-corrected copy of every kept photo to `_fixed/`. `--strength 0-1` sets how far auto-white-balance photos are corrected (default 0.6); `--force` redoes photos already fixed. |
+| `fix` | Fill `_fixed/` with everything worth uploading: a colour-corrected copy of every kept photo (named `IMG_1234_wb.jpg`), an unchanged copy of photos that needed nothing, and the kept videos. `--strength 0-1` sets how far auto-white-balance photos are corrected (default 0.6); `--force` redoes photos already fixed. |
 | `clean` | Show what the tool left in the folder and remove chosen parts (see below). Dry run unless `--confirm`. |
 | `doctor` | Verify the runtime environment. |
 
@@ -80,6 +80,20 @@ they look flatter than the camera's JPEG and noisier at high ISO. Automatic whit
 balance can also "correct" intentional coloured party lighting; lower `--strength`
 if results look washed out.
 
+## Uploading to an album
+
+`_fixed/` is the complete set for an album, so it can be dragged into Google
+Photos or Amazon Photos as it is:
+
+- A photo whose colour was changed is a JPEG with `_wb` in its name
+  (`IMG_1234.CR3` and `IMG_1234.HEIC` both become `IMG_1234_wb.jpg`).
+- A photo that needed no correction is an exact copy under its original name.
+- Kept videos are exact copies. Live Photo clips (the few-second `.MOV` beside an
+  iPhone photo) are left out; they stay with their still in the original folder.
+
+RAW files and the originals of corrected photos are not in `_fixed/`. Videos are
+copied, not moved, so they take their space twice until one copy is deleted.
+
 ## Disk use and cleanup
 
 Everything the tool writes is inside the folder you point it at. The container is
@@ -91,7 +105,7 @@ elsewhere.
 | `.photo-dedup/cache/` | reduced RAW previews, report thumbnails, viewer copies and white-balance previews | `clean --cache` (always safe, rebuilt on demand) |
 | `_dupes/` | duplicates moved aside by `apply` | `clean --dupes` (**permanent deletion**) |
 | `.photo-dedup/` | index, report, undo history | `clean --index` |
-| `_fixed/` | corrected copies, i.e. the result | never removed by `clean` |
+| `_fixed/` | corrected photos, unchanged photos and videos, i.e. the result | never removed by `clean` |
 
 `clean --all --confirm` removes the first three once you are happy with the result.
 

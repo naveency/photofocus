@@ -246,6 +246,9 @@ def cmd_fix(args: argparse.Namespace) -> int:
     conn.close()
     print(f"{st['shots']} shots: {st['developed']} RAW developed, {st['corrected']} corrected, "
           f"{st['copied']} copied unchanged, {st['skipped']} already done, {st['failed']} failed")
+    if st["videos"]:
+        print(f"{st['videos']} videos: {st['videos_copied']} copied, "
+              f"{st['videos_skipped']} already there")
     print(f"  {root / FIXED_DIRNAME}")
     return 1 if st["failed"] else 0
 

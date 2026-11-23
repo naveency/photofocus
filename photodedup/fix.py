@@ -16,7 +16,11 @@ How the white balance is chosen
   * Photos taken close together in time are one scene and share most of their
     correction, so a burst doesn't come out a different colour in each frame.
 
-When a shot exists as both RAW and JPEG, only the RAW is developed."""
+When a shot exists as both RAW and JPEG, only the RAW is developed.
+
+_fixed/ is meant to be uploaded as it is: a photo whose colour changed is named
+with a `_wb` suffix, a photo that needed nothing is copied under its own name,
+and kept videos are copied too. Live Photo clips are left out."""
 
 from __future__ import annotations
 
@@ -326,10 +330,26 @@ def _raw_preview(root: Path, it: dict) -> Path | None:
         imaging.load_image(root, it["id"], it["rel_path"], "raw")
     return pv if pv.exists() else None
 
+FIXED_SUFFIX = "_wb"  # marks a file whose colour was changed, e.g. IMG_1234_wb.jpg
+
+
 def _dest_rel(rel_path: str, keep_ext: bool) -> str:
+    """Where a photo goes in _fixed/. An unchanged copy keeps its name; a
+    corrected one gets the suffix, so the two can be told apart after upload."""
     p = PurePosixPath(rel_path)
-    name = p.name if keep_ext else p.stem + ".jpg"
+    name = p.name if keep_ext else p.stem + FIXED_SUFFIX + ".jpg"
     return str(PurePosixPath(FIXED_DIRNAME) / p.parent / name)
+
+
+def _kept_videos(conn) -> list[dict]:
+    """Videos being kept, without Live Photo clips: those belong to their still
+    and would show up in an album as stray three-second videos."""
+    moved = {r["file_id"] for r in conn.execute(
+        "SELECT file_id FROM group_members WHERE role='move'")}
+    live = neardup.companion_videos(conn)
+    return [dict(r) for r in conn.execute(
+                "SELECT id, rel_path FROM files WHERE kind='video' ORDER BY rel_path")
+            if r["id"] not in moved and r["id"] not in live]
 
 
 # --- previews for the report ---------------------------------------------------
@@ -440,10 +460,11 @@ def preview(conn, root: Path, file_ids: set[int], strength: float = AWB_STRENGTH
 def run(conn, root: Path, strength: float = AWB_STRENGTH, force: bool = False,
         progress=None) -> dict:
     items = _candidates(conn)
+    videos = _kept_videos(conn)
     stats = {"shots": len(items), "developed": 0, "corrected": 0, "copied": 0,
-             "skipped": 0, "failed": 0}
+             "skipped": 0, "failed": 0, "videos": len(videos), "videos_copied": 0, "videos_skipped": 0}
     done = {r["file_id"]: r["out_path"] for r in conn.execute("SELECT file_id, out_path FROM fixes")}
-    total = len(items) * 2
+    total = len(items) * 2 + len(videos)
     step = 0
 
     # Pass 1: estimate every photo's correction.
@@ -507,9 +528,31 @@ def run(conn, root: Path, strength: float = AWB_STRENGTH, force: bool = False,
                      math.exp(final[1]) if final else None, note, time.time()),
                 )
                 conn.commit()
+                # A redo can change the output name; don't leave the old copy behind.
+                old = done.get(it["id"])
+                if old and old != rel and old.startswith(FIXED_DIRNAME + "/"):
+                    (root / old).unlink(missing_ok=True)
             except Exception as e:  # noqa: BLE001
                 stats["failed"] += 1
                 print(f"\n  failed: {it['rel_path']} ({e})")
+        if progress:
+            progress(step, total)
+
+    # Videos are copied as they are, so _fixed/ holds everything worth uploading.
+    for v in videos:
+        step += 1
+        src = root / v["rel_path"]
+        dest = root / FIXED_DIRNAME / v["rel_path"]
+        try:
+            if dest.exists() and dest.stat().st_size == src.stat().st_size:
+                stats["videos_skipped"] += 1
+            else:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dest)
+                stats["videos_copied"] += 1
+        except OSError as e:
+            stats["failed"] += 1
+            print(f"\n  failed: {v['rel_path']} ({e})")
         if progress:
             progress(step, total)
     return stats
