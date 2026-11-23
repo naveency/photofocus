@@ -189,20 +189,25 @@ _JS = """
   document.getElementById('lbclose').onclick=close;
   document.getElementById('lbprev').onclick=function(){step(-1);};
   document.getElementById('lbnext').onclick=function(){step(1);};
+  document.getElementById('lbgprev').onclick=function(){jump(-1);};
+  document.getElementById('lbgnext').onclick=function(){jump(1);};
+  [].slice.call(lb.querySelectorAll('button')).forEach(function(b){
+    b.addEventListener('click',function(){b.blur();});});
   document.getElementById('gprev').onclick=function(){jump(-1);};
   document.getElementById('gnext').onclick=function(){jump(1);};
-  document.addEventListener('keydown',function(e){
+  window.addEventListener('keydown',function(e){
+    if(e.ctrlKey||e.altKey||e.metaKey) return;
     var isOpen=lb.classList.contains('open');
     if(e.key==='Escape'&&isOpen){close();}
     else if(e.key==='ArrowRight'&&isOpen){step(1);}
     else if(e.key==='ArrowLeft'&&isOpen){step(-1);}
-    else if(e.key==='ArrowDown'&&isOpen){jump(1);}
-    else if(e.key==='ArrowUp'&&isOpen){jump(-1);}
+    else if((e.key==='ArrowDown'||e.key==='PageDown')&&isOpen){jump(1);}
+    else if((e.key==='ArrowUp'||e.key==='PageUp')&&isOpen){jump(-1);}
     else if(e.key==='j'||e.key==='n'){jump(1);}
     else if(e.key==='k'||e.key==='p'){jump(-1);}
     else return;
     e.preventDefault();
-  });
+  },true);
   [].slice.call(document.querySelectorAll('[data-filter]')).forEach(function(b){
     b.onclick=function(){
       var f=b.dataset.filter;
@@ -391,7 +396,10 @@ def _render_html(data: dict) -> str:
     parts.append(
         "</main><div id='lb'><div id='lbtop'><div id='lbcap' class='grow'></div>"
         "<a id='lborig' target='_blank' rel='noopener'></a>"
-        "<button id='lbprev'>&larr;</button><button id='lbnext'>&rarr;</button>"
+        "<button id='lbgprev' title='Previous group (up arrow)'>&uarr; Prev group</button>"
+        "<button id='lbprev' title='Previous photo (left arrow)'>&larr; Photo</button>"
+        "<button id='lbnext' title='Next photo (right arrow)'>Photo &rarr;</button>"
+        "<button id='lbgnext' title='Next group (down arrow)'>Next group &darr;</button>"
         "<button id='lbclose'>Close (Esc)</button></div>"
         "<div id='lbstage'><img id='lbimg' alt=''><video id='lbvid' controls hidden></video></div><div id='lbstrip'></div></div>"
         f"<script>{_JS}</script></body></html>")
