@@ -247,3 +247,13 @@ Environment variables, all optional:
 | `PHOTOFOCUS_TOOLS` | Extra folders to search for exiftool and ffmpeg. |
 | `PHOTOFOCUS_MODELS` | Folder holding the face models, instead of `~/.cache/photofocus-models`. |
 | `PHOTOFOCUS_PYTHON` | The Python the app starts the engine with, instead of `.venv`. |
+
+## Licence
+
+photofocus is released under the [MIT licence](LICENSE).
+
+It works with other programs that keep their own licences and are run as
+separate programs, not built in: [exiftool](https://exiftool.org/),
+[ffmpeg](https://ffmpeg.org/) and, optionally,
+[RawTherapee](https://www.rawtherapee.com/) (GPL v3). The Python libraries it
+uses are listed in `pyproject.toml`, each under its own licence.

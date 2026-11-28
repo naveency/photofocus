@@ -4,6 +4,7 @@
   "version": "0.3.0",
   "description": "Desktop app for photofocus: review duplicates, adjust colour, write the cleaned-up set.",
   "author": "Photo Focus",
+  "license": "MIT",
   "private": true,
   "main": "main.js",
   "scripts": {
