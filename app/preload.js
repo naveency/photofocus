@@ -4,6 +4,6 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('host', {
   config: () => ipcRenderer.invoke('config'),
-  pickFolder: () => ipcRenderer.invoke('pick-folder'),
+  pickFolder: (title) => ipcRenderer.invoke('pick-folder', title),
   openFolder: (target) => ipcRenderer.invoke('open-folder', target),
 });

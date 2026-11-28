@@ -170,6 +170,51 @@ def chosen_source(conn, explicit: str | None = None) -> str:
     return chosen if chosen in RAW_SOURCES else "camera"
 
 
+def _orphans(conn, root: Path) -> list[Path]:
+    """Copies in _fixed of files that have since been moved to _dupes. Once a
+    file is moved and the folder scanned again the index forgets it, and with it
+    the record of its copy; the copy would otherwise stay in the upload set.
+    Only names this tool would have written for a moved file are looked for,
+    and never a copy that belongs to a photo still being kept."""
+    current = {r["out_path"] for r in conn.execute("SELECT out_path FROM fixes")}
+    kept = {r["rel_path"] for r in conn.execute("SELECT rel_path FROM files")}
+    found = []
+    for r in conn.execute("SELECT DISTINCT from_path FROM moves"):
+        rel = r["from_path"]
+        if rel in kept:   # put back since (or another file now has that name)
+            continue
+        for cand in {_dest_rel(rel, keep_ext=True), _dest_rel(rel, keep_ext=False),
+                     _dest_rel(rel, keep_ext=False, changed=False)}:
+            if cand not in current and (root / cand).is_file():
+                found.append(root / cand)
+    return found
+
+
+def pending(conn, root: Path | None = None) -> int:
+    """How many copies in _fixed are missing or out of date: kept photos not
+    written yet, photos adjusted or given another RAW source since they were
+    written, and copies of photos that have been set aside since."""
+    source = chosen_source(conn)
+    want_engine = source == "engine" and rawengine.find() is not None
+    adjs = adjust.load(conn)
+    written = {r["file_id"]: r["adj"] or "" for r in conn.execute("SELECT file_id, adj FROM fixes")}
+    kept, n = set(), 0
+    for it in _candidates(conn):
+        kept.add(it["id"])
+        sig = written.get(it["id"])
+        if sig is None:
+            n += 1
+            continue
+        base, _, how = sig.partition("|")
+        if base != adjust.sig(adjs.get(it["id"], adjust.DEFAULT)):
+            n += 1
+        elif it["kind"] == "raw" and ((how == "engine") != want_engine
+                                      or (source == "develop" and how != "")):
+            n += 1
+    n += sum(1 for fid in written if fid not in kept)
+    return n + (len(_orphans(conn, root)) if root is not None else 0)
+
+
 def _mark_sources(root: Path, items: list[dict], source: str | None = None) -> list[dict]:
     """Decide for each RAW whether it is developed (`develop`) or taken from the
     JPEG inside it (`embedded` names the tag)."""
@@ -910,4 +955,10 @@ def run(conn, root: Path, strength: float = AWB_STRENGTH, force: bool = False,
         conn.execute("DELETE FROM fixes WHERE file_id=?", (r["file_id"],))
         stats["stale_removed"] += 1
     conn.commit()
+    for p in _orphans(conn, root):
+        try:
+            p.unlink()
+            stats["stale_removed"] += 1
+        except OSError:
+            pass
     return stats

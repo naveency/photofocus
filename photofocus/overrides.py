@@ -13,10 +13,25 @@ ROLES = ("keeper", "move")
 def reapply(conn) -> int:
     """Put every remembered pick back onto the current groups. Returns how many
     group entries now carry a hand-made pick."""
+    conn.execute("DELETE FROM group_members WHERE group_id IN "
+                 "(SELECT id FROM groups WHERE kind='manual')")
+    conn.execute("DELETE FROM groups WHERE kind='manual'")
     cur = conn.execute(
         "UPDATE group_members SET role = (SELECT d.role FROM decisions d "
         "                                 WHERE d.file_id = group_members.file_id) "
         "WHERE file_id IN (SELECT file_id FROM decisions)")
+    # A photo set aside by hand that the scan did not put in any group (it saw
+    # nothing similar) gets a group of its own kind, so the review shows it and
+    # the move step takes it.
+    loose = [r[0] for r in conn.execute(
+        "SELECT d.file_id FROM decisions d JOIN files f ON f.id = d.file_id "
+        "WHERE d.role='move' AND d.file_id NOT IN (SELECT file_id FROM group_members) "
+        "ORDER BY f.rel_path")]
+    if loose:
+        gid = conn.execute("INSERT INTO groups (kind, reason) VALUES ('manual', ?)",
+                           ("Set aside by you",)).lastrowid
+        conn.executemany("INSERT INTO group_members (group_id, file_id, role) VALUES (?,?,'move')",
+                         [(gid, fid) for fid in loose])
     # A Live Photo clip goes wherever its still goes.
     for video_id, still_id in neardup.companion_videos(conn).items():
         d = conn.execute("SELECT role FROM decisions WHERE file_id=?", (still_id,)).fetchone()

@@ -139,9 +139,17 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
 - [ ] **C. Tests in the repo.** The end-to-end tests (pipeline through the API,
       cull / organise / across folders, non-ASCII names) live in a temp folder;
       move them into the repo as a test suite.
-- [ ] **D. Import from card.** Copy a card into a new folder and verify every
-      file by checksum, so the copy is known complete before the card is
-      formatted.
+- [x] **D. Import from card.** Done 2026-11-28 (`photofocus/importer.py`, job
+      `import`, "Import from card…" in the app). Choose the card and the
+      folder; the app shows what would be copied and the free space, then
+      copies each file, reads it back from the destination and compares
+      SHA-256 with the card, and scans the folder. The card is only read.
+      Files land directly in the folder; two card files with the same name are
+      kept apart in a subfolder. Re-running skips what is already there; a
+      file whose name is taken by different content is reported, never
+      overwritten. The Overview then says whether the card can be formatted.
+      Tested with a simulated card (copies of real files in a DCIM layout),
+      not with a real card reader.
 - [ ] **E. RAW quality.** Item 1 above. Decided 2026-11-28: photofocus keeps
       the full editing features, even though a shoot may sometimes stop at
       organising.
@@ -193,6 +201,43 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
 - [ ] **J. Two windows on one folder.** Nothing stops the app being opened twice
       on the same folder; both would write to the same index.
 
+- [x] **K. Workflow clear in the app** (asked and done 2026-11-28). The
+      Overview is the workflow: Scan, Review the picks, Move duplicates aside,
+      Organise (optional), Write corrected copies, Upload. Each step is marked
+      Done / Next / Optional / Nothing to do, exactly one is the next thing to
+      do, and a line at the top says what that is. "Reviewed" is noted in the
+      folder when the Duplicates tab is opened; the copies step counts copies
+      that are missing or out of date. Still open: Import from card (item D)
+      belongs in front as step 0, and Upload only opens the folder until the
+      Google Photos upload exists.
+
+- [x] **L. Keep track of what was set aside** (asked and done 2026-11-28).
+      After a move and a rescan the index forgot the moved files, so the app
+      showed nothing about them and left their copies in `_fixed`. Now: the
+      Overview counts what is in `_dupes`; Duplicates has a "Set aside in
+      _dupes" view with a picture of each file and "Put back" per file (it is
+      rescanned and marked as kept by hand); `fix` removes leftover copies of
+      moved photos from `_fixed`; and the tile and step 5 say how many photos
+      were colour-corrected and how many were left as shot.
+
+- [x] **M. See everything, and compare** (asked and done 2026-11-28). An "All
+      photos" tab shows every photo and video of the folder, including those in
+      `_dupes`, with filters (kept, marked, in _dupes, colour-corrected, left as
+      shot, no copy yet, adjusted, picked by hand, second look, not in a group,
+      videos), a name search, a camera list and sorting. Clicking one shows it
+      large, with a jump to the colour editor. The colour editor has a "Side by
+      side" view: as shot on the left, corrected on the right. Open: zoom in
+      either view (item H).
+- [x] **N. Set aside by hand what the scan did not group** (asked and done
+      2026-11-28). In All photos, tick any photos and press "Set aside" or
+      "Keep". A photo set aside that is in no group goes into a group of kind
+      `manual` ("Set aside by you"), rebuilt from the `decisions` table on every
+      reapply, so the review shows it and "Move duplicates" takes it.
+- [ ] **O. Looser matching on request.** Repetitive shots that differ too much
+      to be grouped (the same subject from other angles) are only caught by
+      hand today. Offer a "find more similar shots" strength for the scan, and
+      group by time and subject as well as by look.
+
 Not part of 1-6, still to do:
 
 - [ ] **Hand-off to Lightroom / darktable.** Write picks and basic settings as
@@ -204,8 +249,17 @@ Not part of 1-6, still to do:
 - [ ] **Upload to album.** Send `_fixed` to Google Photos from the app. Needs the
       user's own Google Cloud OAuth client; the first feature that sends photos
       off the machine, so strictly opt-in.
-- [ ] **Installer.** Bundle Python, exiftool and ffmpeg so the app installs
-      without uv/Node on the machine, per platform (Windows, macOS, Linux).
+- [x] **Installer (Windows).** Done 2026-11-28: `node app/build.js` produces
+      `app/dist/Photo Focus Setup <version>.exe` (264 MB; 884 MB installed). It
+      carries its own Python with the libraries, exiftool, ffmpeg and the face
+      models under `resources/engine`, installs per user with no administrator
+      rights, and adds Start menu and desktop shortcuts. The packaged app was
+      run with a bare PATH: it started its bundled Python, scanned a folder and
+      wrote copies. The installer itself was not run here. Still open: an app
+      icon (the default Electron one is used), code signing (Windows will warn
+      about an unknown publisher), macOS and Linux builds, and checking the
+      licence terms of the bundled ffmpeg build before giving the installer to
+      other people.
 - [ ] **Try macOS and Linux.** Same code and setup script, but only Windows has
       been run so far.
 - [ ] **AI adjudication (`decide`).** Deferred by decision on 2026-11-28: to be

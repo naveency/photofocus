@@ -37,6 +37,10 @@ const S = {
   summary: null, groups: null, photos: null, photoMeta: null,
   filter: 'all', editing: null, job: null,
   across: false, pairs: null, layout: 'year/month', rename: false,
+  help: new Set(),   // overview steps whose help is open
+  sideBySide: false, // colour editor: as shot next to corrected
+  all: null, allFilter: 'all', allCamera: '', allSearch: '', allSort: 'time',   // the All photos tab
+  allSel: new Set(),   // file ids ticked there
 };
 
 async function api(path, body) {
@@ -63,8 +67,9 @@ function toast(message) {
 }
 
 /** A confirmation dialog. Resolves true only when the action button is pressed. */
-function ask({ title, body, ok, danger, info }) {
+function ask({ title, body, ok, danger, info, wide }) {
   return new Promise((resolve) => {
+    $('modal').firstElementChild.classList.toggle('wide', !!wide);
     $('modal-title').textContent = title;
     $('modal-body').replaceChildren(body);   // text, or an element
     $('modal-ok').textContent = ok;
@@ -123,11 +128,50 @@ async function addFolder() {
   } catch (e) { toast(e.message); }
 }
 
+// Import from a card: choose the card, choose (or make) the folder the photos
+// go to, see what would be copied, then copy, verify and scan in one job.
+async function importCard(source, dest) {
+  if (busy()) { toast('Wait for the current job to finish, or stop it.'); return; }
+  source = source || await window.host.pickFolder('Step 1 of 2: choose the memory card (or the folder to import from)');
+  if (!source) return;
+  dest = dest || await window.host.pickFolder('Step 2 of 2: choose or make the folder the photos go into');
+  if (!dest) return;
+  let plan;
+  try {
+    S.folders = (await api('/api/library/add', { path: dest })).folders;
+    const added = S.folders.find((f) => f.path.toLowerCase() === dest.toLowerCase());
+    dest = added ? added.path : dest;
+    plan = await api(`/api/import/plan?${query({ root: dest, source })}`);
+  } catch (e) { toast(e.message); renderFolders(); return; }
+  renderFolders();
+  const k = plan.kinds;
+  const lines = [
+    `From: ${source}`, `To: ${dest}`,
+    `${plural(plan.files, 'file')} on the card: ${k.raw} RAW, ${plural(k.image, 'photo')}, ${plural(k.video, 'video')}` +
+      (k.other ? `, ${plural(k.other, 'sidecar file')}` : '') + '.',
+    plan.already_there ? `${plan.already_there} already in the folder will be checked, not copied again.` : '',
+    `${plural(plan.to_copy, 'file')} to copy (${bytes(plan.bytes)}); ${bytes(plan.free)} free on the destination disk.`,
+    plan.fits ? '' : 'There is NOT enough free space for this import.',
+    'Each file is read back after copying and compared with the card. The card is only read, never changed. ' +
+      'The folder is scanned straight afterwards.',
+  ].filter(Boolean);
+  if (!plan.files) { ask({ title: 'Nothing to import', body: `No photos or videos were found in ${source}.`, ok: 'Close', info: true }); return; }
+  const ok = await ask({
+    title: `Import ${plural(plan.files, 'file')}?`,
+    body: h('div', {}, lines.map((l) => h('p', { class: 'import-line' }, l))),
+    ok: 'Import', wide: true,
+  });
+  if (!ok || !plan.fits) { if (ok) toast('Not enough free space; nothing was copied.'); return; }
+  await selectFolder(dest);
+  await startJob('import', { source });
+  render();   // the folder is not scanned yet: say that it is being imported
+}
+
 async function selectFolder(path) {
   S.across = false;
   S.root = path;
   S.tab = 'overview';
-  S.summary = S.groups = S.photos = null;
+  S.summary = S.groups = S.photos = S.all = null;
   S.editing = null;
   S.filter = 'all';
   S.stamp = Date.now();
@@ -161,7 +205,11 @@ function render() {
         'and can be put back.'),
       h('p', {}, 'Everything the app knows about a folder is kept inside that folder. When you close the app ' +
         'it remembers nothing; open the folder again and it picks up where you left off.'),
-      h('button', { class: 'btn primary', onclick: addFolder }, 'Open a folder')));
+      h('div', { class: 'start-acts' },
+        h('button', { class: 'btn primary', onclick: () => importCard() }, 'Import from a card…'),
+        h('button', { class: 'btn', onclick: addFolder }, 'Open a folder already on this computer')),
+      h('p', { class: 'muted small-text' }, 'Importing copies a memory card into a folder, checks every file against the card, ' +
+        'and then scans the folder. Opening a folder skips straight to the scan.')));
     return;
   }
   const folder = S.folders.find((f) => f.path === S.root);
@@ -172,6 +220,16 @@ function render() {
 
   if (!S.summary) { view.replaceChildren(h('p', { class: 'muted' }, 'Loading…')); return; }
   if (S.summary.error) { view.replaceChildren(h('div', { class: 'empty' }, h('p', {}, S.summary.error))); return; }
+  if (!S.summary.indexed && S.tab !== 'cleanup' && busy() && S.job.root === S.root) {
+    const importing = S.job.action === 'import';
+    view.replaceChildren(h('div', { class: 'empty' },
+      h('h1', {}, importing ? 'Importing from the card…' : 'Scanning…'),
+      h('p', {}, importing
+        ? 'Each file is copied, read back and compared with the card, and then the folder is scanned. ' +
+          'Progress is shown at the bottom. Leave the card in until it says the import is finished.'
+        : 'Progress is shown at the bottom. This page fills in when the scan is done.')));
+    return;
+  }
   if (!S.summary.indexed && S.tab !== 'cleanup') {
     view.replaceChildren(h('div', { class: 'empty' },
       h('h1', {}, 'This folder has not been scanned'),
@@ -180,14 +238,22 @@ function render() {
       h('button', { class: 'btn primary', onclick: () => startJob('scan') }, 'Scan this folder')));
     return;
   }
-  ({ overview: viewOverview, duplicates: viewDuplicates, colour: viewColour, cleanup: viewCleanup })[S.tab](view);
+  ({ overview: viewOverview, photos: viewPhotos, duplicates: viewDuplicates, colour: viewColour, cleanup: viewCleanup })[S.tab](view);
 }
 
 function setTab(tab) {
   S.tab = tab;
   S.editing = null;
-  if (tab === 'duplicates') S.groups = null;   // always fresh: picks may have changed elsewhere
+  if (tab === 'duplicates') {
+    S.groups = null;   // always fresh: picks may have changed elsewhere
+    // Opening the review counts as having looked; noted in the folder, so the
+    // overview can point at the step after it.
+    if (S.root && S.summary && S.summary.indexed && !S.summary.reviewed) {
+      api('/api/option', { root: S.root, key: 'reviewed', value: '1' }).catch(() => {});
+    }
+  }
   if (tab === 'colour') S.photos = null;
+  if (tab === 'photos') S.all = null;
   refresh();
 }
 
@@ -232,7 +298,7 @@ function renderJob() {
 
 async function jobEnded() {
   S.stamp = Date.now();
-  S.groups = S.photos = null;
+  S.groups = S.photos = S.all = null;
   S.editing = null;
   await loadLibrary().catch(() => {});
   if (S.job && S.job.root === S.root) await refresh();
@@ -300,6 +366,50 @@ function viewAcross(view) {
 }
 
 // ---------------------------------------------------------------- overview
+// Help shown under a step when its "?" is pressed: [heading, explanation] pairs.
+const STEP_HELP = {
+  1: [
+    ['What it does.', 'Reads every photo and video in this folder and its subfolders, then finds exact copies, shots that look alike (bursts, repeated poses) and RAW + JPEG pairs of the same shot.'],
+    ['Picking the best shot.', 'In each group of similar photos one is chosen to keep: faces with open eyes count most, then sharpness. The rest are marked to set aside. Nothing is moved yet.'],
+    ['Second-look suggestions.', 'Photos that look blurry, nearly black or blown out, screenshots and very short videos are pointed out. They are only suggestions and are never set aside for you.'],
+    ['What it changes.', 'Nothing of yours. It adds one hidden folder, .photofocus, holding the index and previews.'],
+    ['When to scan again.', 'After adding photos to the folder or removing some. Picks you made yourself are kept.'],
+  ],
+  2: [
+    ['What to do.', 'Open the Duplicates tab and look through the groups. In each one, the photo marked Keep stays and those marked Set aside will be moved in step 3.'],
+    ['Changing a pick.', 'Click a photo to see it large. Press K to keep it or X to set it aside, or use the buttons. You can keep more than one photo in a group, or all of them.'],
+    ['Your choices stick.', 'A pick you make by hand is remembered in this folder and survives scanning again.'],
+    ['Nothing moves here.', 'Reviewing only changes the marks. Files move in the next step, and only when you press the button.'],
+  ],
+  3: [
+    ['What it does.', 'Moves every photo marked Set aside into a _dupes folder inside this folder, keeping the same subfolder layout.'],
+    ['Is anything deleted?', 'No. The files are only moved. "Undo last move" puts them back exactly where they were.'],
+    ['Why do it.', 'The main folder is left holding only the photos you are keeping, and the copies written in step 5 leave the set-aside ones out.'],
+    ['Seeing them afterwards.', '"See what was set aside" lists everything in _dupes with a picture of each. Any one of them can be put back on its own; it is then marked as kept.'],
+    ['Deleting for good.', 'Only you can do that, from the Clean up tab, once you are sure. It is the one step in the app that cannot be undone.'],
+  ],
+  4: [
+    ['What it does.', 'Moves the kept photos and videos into folders named by the date they were taken, for example 2026 / 05.'],
+    ['The layout list.', 'Choose year, year and month, or year, month and day.'],
+    ['Date in file names.', 'Also puts the date and time in front of each name, for example 20260501_101500_IMG_1234.JPG, so files sort by time everywhere.'],
+    ['What stays together.', 'A RAW, its JPEG and a Live Photo clip always move as one. Files with no capture date stay where they are.'],
+    ['Optional and undoable.', 'Skip it if you like your folder as it is. "Undo last organise" puts everything back.'],
+  ],
+  5: [
+    ['What it does.', 'Fills the _fixed folder with the finished set: a colour-corrected copy of every kept photo, an untouched copy of photos that needed nothing, and the kept videos. Your originals are never changed.'],
+    ['How colour is corrected.', 'White balance is judged for each photo and evened out across photos taken together, so a burst does not come out a different colour in each frame. Corrected photos get _wb at the end of their name.'],
+    ['RAW: camera\'s own picture.', 'Uses the full-size picture the camera stores inside every RAW file. Fast, about a second a photo, with the camera\'s colour, noise reduction and lens correction. Right for most shoots.'],
+    ['RAW: develop from sensor data.', 'Converts the RAW with RawTherapee in the background. Choose it when photos need a large exposure or colour change, or have blown highlights. About 6 seconds a photo and larger files. It applies to the whole folder.'],
+    ['Adjust colour.', 'Opens the Colour tab, where you can change any photo by hand: white balance amount, warmth, tint, exposure, contrast and saturation.'],
+    ['Running it again.', 'Only what changed is rewritten: photos you adjusted, a different RAW choice, or picks you changed. Copies of photos you have since set aside are removed from _fixed.'],
+  ],
+  6: [
+    ['What to upload.', 'The _fixed folder is the finished set. "Open _fixed folder" shows it in Explorer.'],
+    ['How.', 'Drag the folder\'s contents into your photo library in the browser, or point the library\'s own uploader at the folder. Uploading directly from this app is planned but not built yet.'],
+    ['What stays here.', 'Your originals, the set-aside photos in _dupes and the copies in _fixed all remain in this folder until you remove them yourself.'],
+  ],
+};
+
 function viewOverview(view) {
   const s = S.summary, sum = s.summary, kinds = sum.by_kind;
   const count = (k) => (kinds[k] ? kinds[k].count : 0);
@@ -307,37 +417,91 @@ function viewOverview(view) {
   const tiles = h('div', { class: 'tiles' },
     tile(sum.total_files, `files · ${bytes(sum.total_bytes)} · ${plural(count('image'), 'photo')}, ${count('raw')} RAW, ${plural(count('video'), 'video')}`),
     tile(sum.groups, 'groups of duplicates or similar shots'),
-    tile(s.to_move.files, `files to set aside · ${bytes(s.to_move.bytes)}`),
-    tile(s.fixed, 'corrected copies written to _fixed'));
+    s.to_move.files || !(s.usage.dupes && s.usage.dupes.files)
+      ? tile(s.to_move.files, `files to set aside · ${bytes(s.to_move.bytes)}` +
+          (s.usage.dupes && s.usage.dupes.files ? ` · ${s.usage.dupes.files} already in _dupes` : ''))
+      : tile(s.usage.dupes.files, `files set aside in _dupes · ${bytes(s.usage.dupes.bytes)}`),
+    tile(s.fixed, s.fixed
+      ? `photos in _fixed · ${s.fixed_changed} colour-corrected, ${s.fixed - s.fixed_changed} left as shot`
+      : 'photos written to _fixed'));
 
-  const step = (n, title, text, ...acts) => h('div', { class: 'step' },
-    h('div', { class: 'n' }, n),
-    h('div', { class: 'what grow' }, h('b', {}, title), h('span', { class: 'muted' }, text)),
-    h('div', { class: 'acts' }, acts));
+  // The workflow, top to bottom. Exactly one step is "next": the first thing
+  // still to do. The others say whether they are done, optional or not needed.
+  const toReview = sum.groups > 0 && (s.to_move.files > 0 || sum.undecided_groups > 0);
+  const next = toReview && (!s.reviewed || sum.undecided_groups > 0) ? 2
+    : s.to_move.files > 0 ? 3
+    : s.to_write > 0 ? 5 : 6;
+  const LABEL = { done: 'Done', next: 'Next', optional: 'Optional', none: 'Nothing to do', later: 'Later' };
+  const step = (n, state, title, text, ...acts) => {
+    const open = S.help.has(n);
+    const toggle = () => { if (open) S.help.delete(n); else S.help.add(n); render(); };
+    return h('div', { class: `step ${state}` },
+      h('div', { class: 'row' },
+        h('div', { class: 'n' }, state === 'done' ? '✓' : n),
+        h('div', { class: 'what grow' },
+          h('b', {}, title, h('span', { class: `state ${state}` }, LABEL[state]),
+            h('button', { class: `help-btn${open ? ' on' : ''}`, title: open ? 'Hide help' : 'What does this step do?',
+              'aria-expanded': String(open), onclick: toggle }, '?')),
+          h('span', { class: 'muted' }, text)),
+        h('div', { class: 'acts' }, acts)),
+      open ? h('div', { class: 'help' }, STEP_HELP[n].map(([head, body]) =>
+        h('p', {}, h('b', {}, head), ' ', body))) : null);
+  };
+  const act = (n, label, onclick, extra) => h('button',
+    { class: `btn${n === next ? ' primary' : ''}`, onclick, ...(extra || {}) }, label);
+  const state = (n, done, fallback) => (n === next ? 'next' : done ? 'done' : fallback);
 
   const hand = s.picks_by_hand ? ` ${plural(s.picks_by_hand, 'pick')} changed by you.` : '';
   const steps = h('div', { class: 'steps' },
-    step(1, 'Scan', 'Index the folder again after adding or removing photos. Your own picks are kept.',
-      h('button', { class: 'btn', onclick: () => startJob('scan') }, 'Scan again')),
-    step(2, 'Review the picks',
-      `${plural(sum.groups, 'group')} to look through.${hand}` +
-      (sum.undecided_groups ? ` ${sum.undecided_groups} still undecided.` : ''),
-      h('button', { class: 'btn', onclick: () => setTab('duplicates') }, 'Review duplicates')),
-    step(3, 'Move duplicates aside',
+    step(1, 'done', 'Scan',
+      `${plural(sum.total_files, 'file')} indexed and the best shot picked in each group of similar photos. ` +
+      'Scan again after adding or removing photos; your own picks are kept.',
+      act(1, 'Scan again', () => startJob('scan'))),
+    step(2, state(2, s.reviewed && sum.groups > 0, sum.groups ? 'later' : 'none'), 'Review the picks',
+      sum.groups
+        ? `${plural(sum.groups, 'group')} of similar shots. Check which photo is kept in each, and change any you disagree with.${hand}` +
+          (sum.undecided_groups ? ` ${sum.undecided_groups} still undecided.` : '')
+        : 'No duplicates or similar shots were found.',
+      sum.groups ? act(2, 'Review duplicates', () => setTab('duplicates')) : null),
+    step(3, state(3, s.moved_aside > 0, s.to_move.files ? 'later' : 'none'), 'Move duplicates aside',
       s.to_move.files
-        ? `${plural(s.to_move.files, 'file')} (${bytes(s.to_move.bytes)}) will move to the _dupes folder. Nothing is deleted.`
-        : (s.moved_aside ? `${plural(s.moved_aside, 'file')} already moved to _dupes.` : 'Nothing to move.'),
+        ? `${plural(s.to_move.files, 'file')} (${bytes(s.to_move.bytes)}) will move to the _dupes folder. Nothing is deleted, and it can be undone.`
+        : (s.moved_aside ? `${plural(s.moved_aside, 'file')} moved to _dupes.` : 'Nothing to move.'),
+      s.moved_aside ? h('button', { class: 'btn', onclick: () => { S.filter = 'aside'; setTab('duplicates'); } }, 'See what was set aside') : null,
       s.undoable ? h('button', { class: 'btn', onclick: undoMoves }, `Undo last move (${s.undoable})`) : null,
-      h('button', { class: 'btn primary', disabled: !s.to_move.files, onclick: applyMoves }, 'Move duplicates')),
+      act(3, 'Move duplicates', applyMoves, { disabled: !s.to_move.files })),
     organiseStep(step, s),
-    step(5, 'Write corrected copies',
-      'Colour-corrected copies of every kept photo, plus the kept videos, go to _fixed: the set to upload. ' +
-      (s.adjusted ? `${plural(s.adjusted, 'photo')} adjusted by hand.` : 'Adjust individual photos under Colour.'),
+    step(5, state(5, s.fixed > 0, 'later'), 'Write corrected copies',
+      (s.to_write
+        ? `${plural(s.to_write, 'copy', 'copies')} to write or bring up to date. `
+        : (s.fixed ? `_fixed is up to date: ${s.fixed_changed} colour-corrected, ${s.fixed - s.fixed_changed} left as shot because they needed nothing` +
+            `${count('video') ? `, plus ${plural(count('video'), 'video')} copied as ${count('video') === 1 ? 'it is' : 'they are'}` : ''}. ` : '')) +
+      'Every kept photo and video gets a copy in _fixed; colour is corrected only where it needs it. ' +
+      (s.adjusted ? `${plural(s.adjusted, 'photo')} adjusted by hand.` : 'Adjust individual photos under Colour first if you like.'),
       count('raw') ? rawChoice(s.raw) : null,
       h('button', { class: 'btn', onclick: () => setTab('colour') }, 'Adjust colour'),
-      h('button', { class: 'btn primary', onclick: () => startJob('fix') }, 'Write copies')));
+      act(5, s.fixed ? 'Write copies again' : 'Write copies', () => startJob('fix'))),
+    step(6, state(6, false, 'later'), 'Upload',
+      s.fixed
+        ? `_fixed holds ${plural(s.fixed, 'photo')} and the kept videos: the finished set. Upload that folder to your photo library.`
+        : 'When the copies are written, the _fixed folder is the set to upload.',
+      act(6, 'Open _fixed folder', () => window.host.openFolder(s.usage.fixed.path),
+        { disabled: !(s.usage.fixed && s.usage.fixed.files) })));
 
-  view.replaceChildren(tiles, steps);
+  const NEXT_TEXT = {
+    2: 'Next: review which photo is kept in each group of similar shots.',
+    3: 'Next: move the duplicates aside. They go to _dupes inside this folder and can be put back.',
+    5: 'Next: write the corrected copies.',
+    6: 'All done. The _fixed folder is ready to upload.',
+  };
+  const li = s.last_import;
+  const imported = li ? h('div', { class: `import-note${li.failed ? ' bad' : ''}` },
+    li.failed
+      ? `Import from ${li.source}: ${li.failed} of ${plural(li.files, 'file')} could NOT be copied. Do not format the card; import again.`
+      : `Imported from ${li.source} on ${new Date(li.at * 1000).toLocaleString()}: all ${plural(li.files, 'file')} copied and checked against the card. The card can be formatted.`) : null;
+  const banner = h('div', { class: `next-banner${next === 6 ? ' finished' : ''}` }, NEXT_TEXT[next]);
+
+  view.replaceChildren(...[tiles, imported, banner, steps].filter(Boolean));
 
   const st = s.settings;
   if (st) {
@@ -385,7 +549,7 @@ function organiseStep(step, s) {
     [['year/month', '2026 / 05'], ['year/month/day', '2026 / 05 / 01'], ['year', '2026']]
       .map(([value, label]) => h('option', { value, selected: value === S.layout }, label)));
   const rename = h('input', { type: 'checkbox', checked: S.rename, onchange: (e) => { S.rename = e.target.checked; } });
-  return step(4, 'Organise into dated folders',
+  return step(4, s.organise_undoable ? 'done' : 'optional', 'Organise into dated folders',
     'Move the kept photos and videos into folders by capture date. Recorded, so it can be undone.',
     s.organise_undoable ? h('button', { class: 'btn', onclick: undoOrganise }, `Undo last organise (${s.organise_undoable})`) : null,
     layout, h('label', { class: 'check', title: 'e.g. 20260501_101500_IMG_1234.JPG' }, rename, 'Date in file names'),
@@ -443,11 +607,174 @@ async function undoMoves() {
   if (ok) startJob('undo');
 }
 
+// ---------------------------------------------------------------- all photos
+// Every photo and video of the folder, wherever it has ended up, with filters.
+const ALL_FILTERS = [
+  ['all', 'All', () => true],
+  ['kept', 'Kept', (p) => p.where === 'kept'],
+  ['marked', 'Marked to set aside', (p) => p.where === 'marked'],
+  ['dupes', 'In _dupes', (p) => p.where === 'dupes'],
+  ['corrected', 'Colour-corrected', (p) => p.copy === 'corrected'],
+  ['as_shot', 'Left as shot', (p) => p.copy === 'as_shot'],
+  ['unwritten', 'No copy written yet', (p) => p.where === 'kept' && !p.copy && p.kind !== 'video'],
+  ['adjusted', 'Adjusted by me', (p) => p.adjusted],
+  ['by_hand', 'Picked by me', (p) => p.by_hand],
+  ['look', 'Worth a second look', (p) => !!p.look],
+  ['single', 'Not in any group', (p) => !p.grouped],
+  ['video', 'Videos', (p) => p.kind === 'video'],
+];
+const WHERE_TAG = { kept: ['keeper', 'Kept'], marked: ['move', 'To set aside'], dupes: ['move', 'In _dupes'] };
+
+async function loadAll() {
+  try {
+    S.all = (await api(`/api/all?${query({ root: S.root })}`)).photos;
+  } catch (e) { S.all = []; toast(e.message); }
+  if (S.tab === 'photos') render();
+}
+
+async function openInEditor(fileId) {
+  S.tab = 'colour';
+  S.photos = null;
+  await loadPhotos();
+  const i = (S.photos || []).findIndex((p) => p.file_id === fileId);
+  S.editing = i >= 0 ? i : null;
+  if (i < 0) toast('That photo has no corrected copy to adjust (it is set aside, or a video).');
+  render();
+}
+
+function viewPhotos(view) {
+  if (!S.all) { view.replaceChildren(h('p', { class: 'muted' }, 'Loading…')); loadAll(); return; }
+  const name = (p) => p.rel_path.split('/').pop();
+  const cameras = [...new Set(S.all.map((p) => p.camera).filter(Boolean))].sort();
+  const search = S.allSearch.trim().toLowerCase();
+  const narrowed = S.all.filter((p) => (!S.allCamera || p.camera === S.allCamera)
+    && (!search || p.rel_path.toLowerCase().includes(search)));
+  const test = ALL_FILTERS.find((f) => f[0] === S.allFilter)[2];
+  const shown = narrowed.filter(test);
+  const sorts = {
+    time: null,   // as delivered: by capture time, set-aside files last
+    name: (a, b) => name(a).localeCompare(name(b), undefined, { numeric: true }),
+    size: (a, b) => b.size - a.size,
+    iso: (a, b) => (b.iso || 0) - (a.iso || 0),
+  };
+  if (sorts[S.allSort]) shown.sort(sorts[S.allSort]);
+
+  const chips = h('div', { class: 'toolbar' }, ALL_FILTERS.map(([key, label, fn]) => {
+    const n = narrowed.filter(fn).length;
+    return n || key === 'all' ? h('button', {
+      class: `chip${S.allFilter === key ? ' on' : ''}`, onclick: () => { S.allFilter = key; render(); },
+    }, `${label} (${n})`) : null;
+  }));
+  const find = h('input', {
+    type: 'search', class: 'find', placeholder: 'Find by file name', value: S.allSearch,
+    oninput: (e) => {
+      S.allSearch = e.target.value;
+      clearTimeout(find._t);
+      find._t = setTimeout(() => { render(); const f = document.querySelector('.find'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); }, 250);
+    },
+  });
+  const pickList = (value, set, options, title) => h('select', { title, onchange: (e) => { set(e.target.value); render(); } },
+    options.map(([v, label]) => h('option', { value: v, selected: v === value }, label)));
+  const tools = h('div', { class: 'toolbar' },
+    find,
+    cameras.length > 1 ? pickList(S.allCamera, (v) => { S.allCamera = v; },
+      [['', 'All cameras'], ...cameras.map((c) => [c, c])], 'Camera') : null,
+    pickList(S.allSort, (v) => { S.allSort = v; },
+      [['time', 'Sort: time taken'], ['name', 'Sort: name'], ['size', 'Sort: largest first'], ['iso', 'Sort: highest ISO first']], 'Order'),
+    h('span', { class: 'muted small-text' },
+      `${shown.length} of ${plural(S.all.length, 'file')} · ${bytes(shown.reduce((n, p) => n + p.size, 0))}. ` +
+      'Click a photo to see it large; tick photos to keep or set aside several at once.'));
+
+  // Ticked photos can be kept or set aside by hand, whether or not the scan
+  // found them similar to anything.
+  const canPick = (p) => p.where !== 'dupes';
+  for (const id of [...S.allSel]) if (!S.all.some((p) => p.file_id === id && canPick(p))) S.allSel.delete(id);
+  const setPicked = async (ids, role) => {
+    if (busy()) { toast('Wait for the current job to finish, or stop it.'); return; }
+    try {
+      await api('/api/role', { root: S.root, file_ids: ids, role });
+      toast(role === 'move'
+        ? `${plural(ids.length, 'photo')} marked to set aside. "Move duplicates" on the Overview moves them to _dupes.`
+        : `${plural(ids.length, 'photo')} marked as kept.`);
+    } catch (e) { toast(e.message); }
+    S.allSel.clear();
+    S.all = S.groups = S.photos = null;
+    refresh();
+  };
+  const selectable = shown.filter(canPick);
+  const selBar = h('div', { class: 'toolbar selbar' },
+    h('b', {}, S.allSel.size ? `${S.allSel.size} ticked` : 'None ticked'),
+    h('button', { class: 'btn small', disabled: !selectable.length,
+      onclick: () => { for (const p of selectable) S.allSel.add(p.file_id); render(); } }, `Tick all ${selectable.length} shown`),
+    h('button', { class: 'btn small', disabled: !S.allSel.size, onclick: () => { S.allSel.clear(); render(); } }, 'Untick all'),
+    h('button', { class: 'btn small danger', disabled: !S.allSel.size, onclick: () => setPicked([...S.allSel], 'move') }, 'Set aside'),
+    h('button', { class: 'btn small', disabled: !S.allSel.size, onclick: () => setPicked([...S.allSel], 'keeper') }, 'Keep'));
+
+  const large = (p) => {
+    const kept = p.where !== 'dupes' && p.kind !== 'video';
+    const facts = [WHERE_TAG[p.where][1], p.camera, p.iso ? `ISO ${p.iso}` : null, bytes(p.size),
+      p.copy === 'corrected' ? 'copy colour-corrected' : p.copy === 'as_shot' ? 'copy left as shot' : null, p.look]
+      .filter(Boolean).join(' · ');
+    ask({
+      title: p.rel_path, wide: true, ok: kept ? 'Adjust colour' : 'Close', info: !kept,
+      body: h('div', {},
+        p.kind === 'video' && p.where !== 'dupes'
+          ? h('video', { class: 'aside-large', controls: true, src: fileUrl(p.file_id) })
+          : p.kind === 'video' ? h('p', { class: 'muted' }, 'A video in _dupes. Open the _dupes folder to play it.')
+          : h('img', { class: 'aside-large', alt: '', src: p.where === 'dupes' ? imgUrl('aside-view', p.move_id) : imgUrl('view', p.file_id) }),
+        h('p', { class: 'muted small-text' }, facts)),
+    }).then((yes) => { if (yes && kept) openInEditor(p.file_id); });
+  };
+
+  const grid = h('div', { class: 'grid' });
+  view.replaceChildren(chips, tools, selBar, grid);
+  if (!shown.length) { grid.append(h('p', { class: 'muted' }, 'No files match.')); return; }
+  let next = 0;
+  const sentinel = h('div', {});
+  const more = () => {
+    for (const p of shown.slice(next, next + 120)) {
+      const [cls, label] = WHERE_TAG[p.where];
+      const pic = p.kind === 'video' && p.where === 'dupes'
+        ? h('div', { class: 'novid muted' }, 'video')
+        : h('img', { loading: 'lazy', alt: '', src: p.where === 'dupes' ? imgUrl('aside', p.move_id) : imgUrl('thumb', p.file_id) });
+      const tick = canPick(p) ? h('input', {
+        type: 'checkbox', class: 'tick', checked: S.allSel.has(p.file_id), title: 'Tick to keep or set aside',
+        onclick: (e) => e.stopPropagation(),
+        onchange: (e) => {
+          if (e.target.checked) S.allSel.add(p.file_id); else S.allSel.delete(p.file_id);
+          e.target.closest('.shot').classList.toggle('ticked', e.target.checked);
+          const bar = document.querySelector('.selbar');
+          bar.firstChild.textContent = S.allSel.size ? `${S.allSel.size} ticked` : 'None ticked';
+          for (const b of [...bar.querySelectorAll('button')].slice(1)) b.disabled = !S.allSel.size;
+        },
+      }) : null;
+      grid.insertBefore(h('div', { class: `shot${S.allSel.has(p.file_id) ? ' ticked' : ''}`, title: p.rel_path, onclick: () => large(p) },
+        pic,
+        tick,
+        h('span', { class: `tag ${cls}` }, label),
+        h('div', { class: 'name' }, name(p)),
+        h('div', { class: 'muted marks' }, [
+          p.kind === 'video' ? 'video' : null,
+          p.copy === 'corrected' ? 'corrected' : p.copy === 'as_shot' ? 'as shot' : null,
+          p.adjusted ? 'adjusted' : null, p.by_hand ? 'picked by me' : null, p.look ? 'second look' : null,
+        ].filter(Boolean).join(' · ') || ' ')), sentinel);
+    }
+    next += 120;
+    if (next >= shown.length) { watcher.disconnect(); sentinel.remove(); }
+  };
+  const watcher = new IntersectionObserver((entries) => {
+    if (entries.some((e) => e.isIntersecting)) more();
+  }, { root: view, rootMargin: '800px' });
+  grid.append(sentinel);
+  more();
+  watcher.observe(sentinel);
+}
+
 // ---------------------------------------------------------------- duplicates
 const ROLE_LABEL = { keeper: 'Keep', keep_both: 'Keep (RAW + JPEG)', move: 'Set aside', undecided: 'Undecided' };
 const KIND_LABEL = {
   near: 'Similar shots', exact: 'Exact copies', raw_jpeg: 'RAW + JPEG', video: 'Similar videos',
-  cross: 'Copies in another folder', cull: 'Worth a second look',
+  cross: 'Copies in another folder', cull: 'Worth a second look', manual: 'Set aside by you',
 };
 const groupEls = new Map();
 
@@ -455,6 +782,9 @@ async function loadGroups() {
   try {
     S.groups = (await api(`/api/groups?${query({ root: S.root })}`)).groups;
   } catch (e) { S.groups = []; toast(e.message); }
+  try {
+    S.aside = (await api(`/api/aside?${query({ root: S.root })}`)).files;
+  } catch (e) { S.aside = []; }
   if (S.tab === 'duplicates') render();
 }
 
@@ -476,6 +806,10 @@ function viewDuplicates(view) {
   }
   const mine = S.groups.filter((g) => g.members.some((m) => m.by_hand)).length;
   if (mine) bar.append(chip('hand', 'Changed by me', mine));
+  const aside = S.aside || [];
+  if (aside.length) bar.append(chip('aside', 'Set aside in _dupes', aside.length));
+  if (S.filter === 'aside' && !aside.length) S.filter = 'all';
+  if (S.filter === 'aside') { viewAside(view, bar, aside); return; }
   bar.append(h('span', { class: 'muted small-text' },
     'Click a photo to view it large. Green is kept, red is set aside. Use the buttons to change a pick.'));
 
@@ -499,6 +833,47 @@ function viewDuplicates(view) {
   list.append(sentinel);
   more();
   watcher.observe(sentinel);
+}
+
+// The files already moved to _dupes. They are no longer in the groups above,
+// so this is where they can be looked at and put back one by one.
+function viewAside(view, bar, files) {
+  const total = files.reduce((n, f) => n + f.size, 0);
+  bar.append(
+    h('span', { class: 'muted small-text grow' },
+      `${plural(files.length, 'file')} (${bytes(total)}) moved aside. Click one to see it large. ` +
+      'Putting one back returns it to where it was and marks it as kept.'),
+    h('button', { class: 'btn small', onclick: () => window.host.openFolder(S.summary.usage.dupes.path) }, 'Open _dupes folder'));
+  const putBack = async (list, title) => {
+    if (busy()) { toast('Wait for the current job to finish, or stop it.'); return; }
+    if (await ask({
+      title,
+      body: 'The folder is scanned again afterwards so the photo is back in the index, and it is marked as kept so it is not set aside again.',
+      ok: 'Put back',
+    })) startJob('restore', { move_ids: list.map((f) => f.id) });
+  };
+  const grid = h('div', { class: 'grid' }, files.map((f) => {
+    const pic = f.kind === 'video'
+      ? h('div', { class: 'novid muted' }, 'video')
+      : h('img', { loading: 'lazy', alt: '', src: imgUrl('aside', f.id) });
+    const open = () => {
+      if (f.kind === 'video') return;
+      ask({
+        title: f.from, ok: f.blocked ? 'Close' : 'Put back', info: f.blocked,
+        body: h('img', { class: 'aside-large', alt: '', src: imgUrl('aside-view', f.id) }),
+      }).then((yes) => { if (yes && !f.blocked) putBack([f], `Put ${f.name} back?`); });
+    };
+    return h('div', { class: 'shot aside', onclick: open },
+      pic,
+      h('div', { class: 'name', title: f.from }, f.from),
+      h('div', { class: 'muted' }, bytes(f.size)),
+      h('button', {
+        class: 'btn small', disabled: f.blocked,
+        title: f.blocked ? 'Another file now has its old name and place' : 'Move it back to where it was',
+        onclick: (e) => { e.stopPropagation(); putBack([f], `Put ${f.name} back?`); },
+      }, 'Put back'));
+  }));
+  view.replaceChildren(bar, grid);
 }
 
 function eyesText(m) {
@@ -758,7 +1133,16 @@ function viewEditor(view) {
   });
 
   const go = (i) => { clearTimeout(saveTimer); save([p.file_id]).then(() => { S.editing = i; render(); }); };
-  const compare = h('button', { class: 'btn' }, 'Hold to see original');
+  // Side by side: the photo as shot on the left, the corrected copy on the right.
+  const original = h('img', { alt: '', src: imgUrl('view', p.file_id) });
+  const stage = h('div', { class: `editor-stage${S.sideBySide ? ' split' : ''}` },
+    S.sideBySide ? h('div', { class: 'pane' }, original, h('div', { class: 'badge' }, 'As shot')) : null,
+    h('div', { class: 'pane' }, img, S.sideBySide ? h('div', { class: 'badge' }, 'Corrected') : badge));
+  const split = h('button', {
+    class: `btn${S.sideBySide ? ' on' : ''}`, title: 'Show the photo as shot next to the corrected copy',
+    onclick: () => { clearTimeout(saveTimer); save([p.file_id]).then(() => { S.sideBySide = !S.sideBySide; render(); }); },
+  }, S.sideBySide ? 'Single view' : 'Side by side');
+  const compare = h('button', { class: 'btn', hidden: S.sideBySide }, 'Hold to see original');
   const press = () => { img.src = imgUrl('view', p.file_id); badge.hidden = false; };
   const release = () => { if (!badge.hidden) { badge.hidden = true; show(); } };
   compare.addEventListener('mousedown', press);
@@ -767,7 +1151,7 @@ function viewEditor(view) {
 
   const wb = p.wb_mode ? `Camera white balance: ${p.wb_mode}` : 'Camera white balance not recorded';
   view.replaceChildren(h('div', { class: 'editor' },
-    h('div', { class: 'editor-stage' }, img, badge),
+    stage,
     h('div', { class: 'editor-panel' },
       h('div', { class: 'editor-row' },
         h('button', { class: 'btn', onclick: () => go(null) }, '← All photos'),
@@ -777,6 +1161,7 @@ function viewEditor(view) {
         h('div', { class: 'muted small-text' }, `${index + 1} of ${S.photos.length} · ${p.kind === 'raw' ? 'RAW' : 'photo'} · ${wb}`)),
       rows,
       h('div', { class: 'editor-row' },
+        split,
         compare,
         h('button', { class: 'btn', onclick: () => { rows.forEach((r) => r._reset()); changed(); } }, 'Reset')),
       sceneMates.length > 1 ? h('button', {
@@ -868,6 +1253,7 @@ window.addEventListener('keydown', (e) => {
 
 async function init() {
   $('add-folder').onclick = addFolder;
+  $('import-card').onclick = () => importCard();
   $('across').onclick = showAcross;
   for (const b of $('tabs').children) b.onclick = () => setTab(b.dataset.tab);
   $('job-stop').onclick = () => S.job && api('/api/job/cancel', { id: S.job.id }).catch(() => {});

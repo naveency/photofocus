@@ -155,6 +155,50 @@ def _undo(job: Job, conn, root: Path, opts: dict) -> dict:
     return st
 
 
+def _import(job: Job, conn, root: Path, opts: dict) -> dict:
+    """Copy a card into this folder, verify every file, then scan the folder."""
+    import json
+
+    from photofocus import db, importer
+
+    src = Path(str(opts.get("source") or ""))
+    if not src.is_dir():
+        raise ValueError(f"the card or folder to import from was not found: {src}")
+    st = importer.run(src, root, progress=job.begin("Copying from the card and checking each file"),
+                      check=job.check)
+    ok = not st["failed"]
+    job.say(f"{st['copied']} files copied ({_human(st['bytes'])}), {st['skipped']} already here, "
+            f"{len(st['failed'])} failed")
+    for line in st["failed"][:20]:
+        job.say("  not copied: " + line)
+    job.say("Every file was read back and matches the card: it is safe to format the card."
+            if ok else "Some files were NOT copied. Do not format the card yet.")
+    db.set_option(conn, "last_import", json.dumps({
+        "source": st["source"], "files": st["files"], "copied": st["copied"],
+        "skipped": st["skipped"], "failed": len(st["failed"]), "at": time.time()}))
+    if st["copied"] or st["skipped"]:
+        _scan(job, conn, root, {})
+    return st
+
+
+def _restore(job: Job, conn, root: Path, opts: dict) -> dict:
+    """Put chosen files back from _dupes, index them again, and mark them as
+    kept by hand so the next automatic pick does not set them aside again."""
+    from photofocus import aside, overrides
+
+    st = aside.restore(conn, root, [int(i) for i in opts.get("move_ids") or []],
+                       progress=job.begin("Putting files back"))
+    if st["restored"]:
+        _scan(job, conn, root, {})
+        ids = [r["id"] for rel in st["restored"]
+               for r in conn.execute("SELECT id FROM files WHERE rel_path=?", (rel,))]
+        overrides.set_roles(conn, ids, "keeper")
+    job.say(f"Put {len(st['restored'])} files back and marked them as kept"
+            + (f"; {st['skipped']} could not be put back (missing, or the old place is taken)"
+               if st["skipped"] else ""))
+    return {"restored": len(st["restored"]), "skipped": st["skipped"]}
+
+
 def _fix(job: Job, conn, root: Path, opts: dict) -> dict:
     from photofocus import fix, settings
 
@@ -189,7 +233,7 @@ def _clean(job: Job, conn, root: Path, opts: dict) -> dict:
     return {"freed": freed, "parts": parts}
 
 
-ACTIONS = {"scan": _scan, "repick": _repick, "apply": _apply, "undo": _undo,
+ACTIONS = {"import": _import, "scan": _scan, "repick": _repick, "apply": _apply, "undo": _undo, "restore": _restore,
            "fix": _fix, "clean": _clean, "organise": _organise, "organise_undo": _organise_undo}
 
 _jobs: dict[str, Job] = {}

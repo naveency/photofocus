@@ -3,13 +3,36 @@
   "productName": "Photo Focus",
   "version": "0.3.0",
   "description": "Desktop app for photofocus: review duplicates, adjust colour, write the cleaned-up set.",
+  "author": "Photo Focus",
   "private": true,
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "setup": "node setup.js"
+    "setup": "node setup.js",
+    "dist": "node build.js"
   },
   "devDependencies": {
-    "electron": "^45.5.0"
+    "electron": "^45.5.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "app.photofocus.desktop",
+    "productName": "Photo Focus",
+    "directories": { "output": "dist" },
+    "files": ["main.js", "preload.js", "renderer/**/*", "package.json"],
+    "extraResources": [{ "from": "build/engine", "to": "engine" }],
+    "asar": true,
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Photo Focus",
+      "deleteAppDataOnUninstall": false
+    }
   }
 }

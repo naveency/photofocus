@@ -24,7 +24,23 @@ a `_dupes/` subfolder (reversible with `undo`), and corrected photos are written
 `_fixed/` next to the untouched originals. Everything runs locally; no photo leaves
 the machine.
 
-## Setup
+## Install (Windows)
+
+Run `Photo Focus Setup <version>.exe`. It installs for the current user without
+administrator rights, adds "Photo Focus" to the Start menu and the desktop, and
+needs nothing else on the computer: Python, the libraries, exiftool, ffmpeg and
+the face models are inside it. The installer is not signed, so Windows asks for
+confirmation the first time ("More info", then "Run anyway").
+
+To build the installer from this repository, after the setup below:
+
+```
+node app/build.js
+```
+
+It is written to `app/dist/`.
+
+## Setup (to run from source)
 
 Runs directly on Windows, macOS and Linux. You need [uv](https://docs.astral.sh/uv/),
 Node.js and ffmpeg on PATH; on macOS and Linux also exiftool

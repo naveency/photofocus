@@ -245,7 +245,7 @@ def _eyes_text(m: dict) -> str:
 
 def _group_kind(g: dict) -> str:
     """Filter category: video groups are split out from the photo kinds."""
-    if g["kind"] in ("cull", "cross"):
+    if g["kind"] in ("cull", "cross", "manual"):
         return g["kind"]
     if g["members"] and all(m["file_kind"] == "video" for m in g["members"]):
         return "video"

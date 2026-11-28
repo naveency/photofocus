@@ -17,13 +17,38 @@ let engine = null;
 let port = null;
 let win = null;
 
+// The installed app carries its own engine (see build.js): a Python with
+// photofocus in it, exiftool, ffmpeg and the face models, under resources/engine.
+const bundled = app.isPackaged ? path.join(process.resourcesPath, 'engine') : null;
+
 function findPython() {
   const candidates = [
     process.env.PHOTOFOCUS_PYTHON,
+    bundled && path.join(bundled, 'python', 'python.exe'),
+    bundled && path.join(bundled, 'python', 'bin', 'python3'),
     path.join(repo, '.venv', 'Scripts', 'python.exe'),
     path.join(repo, '.venv', 'bin', 'python'),
   ].filter(Boolean);
   return candidates.find((p) => fs.existsSync(p));
+}
+
+function engineEnv() {
+  const env = {
+    ...process.env,
+    PHOTOFOCUS_TOKEN: token,
+    PHOTOFOCUS_PARENT_PID: String(process.pid),   // the engine exits when this process does
+    PYTHONUTF8: '1',
+    PYTHONUNBUFFERED: '1',
+  };
+  if (bundled) {
+    // Its own tools first; a RawTherapee the user installed is still found.
+    env.PHOTOFOCUS_TOOLS = [path.join(bundled, 'tools'), process.env.PHOTOFOCUS_TOOLS].filter(Boolean).join(path.delimiter);
+    env.PHOTOFOCUS_MODELS = path.join(bundled, 'models');
+    env.PYTHONNOUSERSITE = '1';        // nothing from a Python the user may have
+    delete env.PYTHONPATH;
+    delete env.PYTHONHOME;
+  }
+  return env;
 }
 
 function startEngine() {
@@ -37,16 +62,10 @@ function startEngine() {
       return;
     }
     engine = spawn(python, ['-m', 'photofocus.server'], {
-      cwd: repo,
+      cwd: bundled || repo,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        PHOTOFOCUS_TOKEN: token,
-        PHOTOFOCUS_PARENT_PID: String(process.pid),   // the engine exits when this process does
-        PYTHONUTF8: '1',
-        PYTHONUNBUFFERED: '1',
-      },
+      env: engineEnv(),
     });
     let out = '';
     let err = '';
@@ -117,10 +136,10 @@ ipcMain.handle('config', () => ({
   openFolder: folderArgument() && path.resolve(folderArgument()),
 }));
 
-ipcMain.handle('pick-folder', async () => {
+ipcMain.handle('pick-folder', async (_e, title) => {
   const res = await dialog.showOpenDialog(win, {
-    title: 'Choose a folder of photos',
-    properties: ['openDirectory'],
+    title: typeof title === 'string' && title ? title : 'Choose a folder of photos',
+    properties: ['openDirectory', 'createDirectory'],
   });
   return res.canceled ? null : res.filePaths[0];
 });

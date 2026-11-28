@@ -142,6 +142,30 @@ def api_library_remove(q, body):
     return api_library(q, body)
 
 
+def api_import_plan(q, body):
+    """What importing a card into an open folder would copy. The card itself
+    is only read, and need not be a folder open in the app."""
+    from photofocus import importer
+
+    root = _root(q.get("root"))
+    try:
+        return importer.plan(Path(str(q.get("source") or "")), root)
+    except ValueError as e:
+        raise ApiError(400, str(e)) from e
+
+
+def api_aside(q, body):
+    """The files set aside in _dupes."""
+    from photofocus import aside
+
+    root = _root(q.get("root"))
+    conn = _connect(root)
+    try:
+        return {"files": aside.listing(conn, root)}
+    finally:
+        conn.close()
+
+
 def _raw_choice(conn) -> dict:
     """How this folder's RAW files are turned into pictures, and whether the
     RawTherapee converter is there to be chosen."""
@@ -156,7 +180,8 @@ def api_option(q, body):
 
     root = _root(body.get("root"))
     key, value = str(body.get("key")), str(body.get("value"))
-    if key != "raw_source" or value not in fix.RAW_SOURCES:
+    allowed = {"raw_source": fix.RAW_SOURCES, "reviewed": ("0", "1")}
+    if value not in allowed.get(key, ()):
         raise ApiError(400, "unknown option")
     conn = _connect(root)
     try:
@@ -168,7 +193,7 @@ def api_option(q, body):
 
 
 def api_summary(q, body):
-    from photofocus import apply, clean, organise, report
+    from photofocus import apply, clean, db, fix, organise, report
 
     root = _root(q.get("root"))
     use = {k: {"bytes": v["bytes"], "files": v["files"], "path": str(v["path"])}
@@ -193,6 +218,13 @@ def api_summary(q, body):
             "picks_by_hand": conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0],
             "adjusted": conn.execute("SELECT COUNT(*) FROM adjust").fetchone()[0],
             "raw": _raw_choice(conn),
+            "to_write": fix.pending(conn, root),
+            "fixed_changed": conn.execute(
+                "SELECT COUNT(*) FROM fixes WHERE note NOT LIKE '%used as it is' "
+                "AND note NOT LIKE '%copied unchanged' AND note NOT LIKE '%colour left as shot'"
+            ).fetchone()[0],
+            "reviewed": db.get_option(conn, "reviewed") == "1",
+            "last_import": json.loads(db.get_option(conn, "last_import") or "null"),
         }
     finally:
         conn.close()
@@ -266,6 +298,50 @@ def api_photos(q, body):
         conn.close()
 
 
+def api_all(q, body):
+    """Every photo and video of the folder with what has become of it: kept or
+    marked to set aside, already in _dupes, flagged for a second look, and how
+    its copy in _fixed was written."""
+    from photofocus import aside
+
+    root = _root(q.get("root"))
+    conn = _connect(root)
+    try:
+        marked = {r[0] for r in conn.execute("SELECT file_id FROM group_members WHERE role='move'")}
+        grouped = {r[0] for r in conn.execute(
+            "SELECT gm.file_id FROM group_members gm JOIN groups g ON g.id=gm.group_id "
+            "WHERE g.kind != 'cull'")}
+        look = {r[0]: r[1] for r in conn.execute(
+            "SELECT gm.file_id, g.reason FROM group_members gm JOIN groups g ON g.id=gm.group_id "
+            "WHERE g.kind = 'cull'")}
+        by_hand = {r[0] for r in conn.execute("SELECT file_id FROM decisions")}
+        adjusted = {r[0] for r in conn.execute("SELECT file_id FROM adjust")}
+        fixed = {r["file_id"]: r["note"] or "" for r in conn.execute("SELECT file_id, note FROM fixes")}
+        plain = ("used as it is", "copied unchanged", "colour left as shot")
+        out = []
+        for r in conn.execute(
+                "SELECT f.id, f.rel_path, f.kind, f.size, m.capture_time, m.camera, s.iso "
+                "FROM files f LEFT JOIN meta m ON m.file_id=f.id LEFT JOIN settings s ON s.file_id=f.id "
+                "ORDER BY m.capture_time IS NULL, m.capture_time, f.rel_path"):
+            note = fixed.get(r["id"])
+            out.append({
+                "file_id": r["id"], "rel_path": r["rel_path"], "kind": r["kind"], "size": r["size"] or 0,
+                "capture_time": r["capture_time"], "camera": r["camera"], "iso": r["iso"],
+                "where": "marked" if r["id"] in marked else "kept",
+                "grouped": r["id"] in grouped, "look": look.get(r["id"]),
+                "by_hand": r["id"] in by_hand, "adjusted": r["id"] in adjusted,
+                "copy": None if note is None else ("as_shot" if note.endswith(plain) else "corrected"),
+            })
+        for a in aside.listing(conn, root):
+            out.append({"move_id": a["id"], "rel_path": a["from"], "kind": a["kind"], "size": a["size"],
+                        "capture_time": None, "camera": None, "iso": None, "where": "dupes",
+                        "grouped": True, "look": None, "by_hand": False, "adjusted": False,
+                        "copy": None, "blocked": a["blocked"]})
+        return {"photos": out}
+    finally:
+        conn.close()
+
+
 def api_adjust(q, body):
     from photofocus import adjust
 
@@ -326,7 +402,7 @@ def api_job_start(q, body):
 
     root = _root(body.get("root"))
     action = str(body.get("action"))
-    if action != "scan" and not _indexed(root):
+    if action not in ("scan", "import") and not _indexed(root):
         raise ApiError(409, "this folder has not been scanned yet")
     try:
         return jobs.start(root, action, body.get("options") or {}).view()
@@ -353,7 +429,7 @@ def api_job_cancel(q, body):
     return job.view()
 
 
-GET = {"/api/status": api_status, "/api/library": api_library, "/api/summary": api_summary,
+GET = {"/api/aside": api_aside, "/api/all": api_all, "/api/import/plan": api_import_plan, "/api/status": api_status, "/api/library": api_library, "/api/summary": api_summary,
        "/api/groups": api_groups, "/api/photos": api_photos, "/api/job": api_job,
        "/api/organise/plan": api_organise_plan, "/api/across": api_across}
 POST = {"/api/library/add": api_library_add, "/api/library/remove": api_library_remove,
@@ -385,6 +461,14 @@ def _image(q) -> tuple[bytes, str]:
             buf = io.BytesIO()
             res[0].save(buf, "JPEG", quality=86)
             return buf.getvalue(), "image/jpeg"
+        if kind in ("aside", "aside-view"):   # a file in _dupes; `id` is its move record
+            from photofocus import aside
+
+            with _render_slots:
+                p = aside.thumb(conn, root, fid, 2048 if kind == "aside-view" else 360)
+            if p is None:
+                raise ApiError(404, "no preview for this file")
+            return p.read_bytes(), "image/jpeg"
         row = conn.execute(
             "SELECT f.rel_path, f.kind, s.orientation FROM files f "
             "LEFT JOIN settings s ON s.file_id=f.id WHERE f.id=?", (fid,)).fetchone()
