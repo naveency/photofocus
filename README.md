@@ -1,29 +1,119 @@
-# photo-dedup
+# photofocus
 
 Clean up a folder of photos and videos: remove duplicates, keep the best frame of
 each burst (everyone's eyes open, sharpest), and write colour-corrected copies with
 the white balance fixed. Works on JPEG/HEIC/PNG, RAW (Canon CR2/CR3 and others) and
 video.
 
+The name spells out what the tool does:
+
+| | | |
+|---|---|---|
+| **F** | **F**ind duplicates | exact copies, near-duplicates, bursts, RAW+JPEG pairs |
+| **O** | **O**rganise | move kept photos into dated folders, optionally with dated names |
+| **C** | **C**orrect colour | white balance, exposure, contrast, saturation |
+| **U** | **U**pload | send the finished set to an album (planned; today `_fixed/` is ready to drag in) |
+| **S** | **S**elect the best shot | eyes open, sharpest, in every burst |
+
+Formerly called photo-dedup. A folder indexed under that name is picked up as it
+is: its `.photo-dedup` index folder is renamed to `.photofocus` the first time
+the tool opens it.
+
 Nothing is ever deleted or overwritten by the pipeline. Duplicates are **moved** to
 a `_dupes/` subfolder (reversible with `undo`), and corrected photos are written to
 `_fixed/` next to the untouched originals. Everything runs locally; no photo leaves
 the machine.
 
-## Quick start (Windows)
+## Setup
 
-Docker Desktop must be running. From this folder:
+Runs directly on Windows, macOS and Linux. You need [uv](https://docs.astral.sh/uv/),
+Node.js and ffmpeg on PATH; on macOS and Linux also exiftool
+(`brew install exiftool`, or `sudo apt install libimage-exiftool-perl`). Then, once:
 
-```powershell
-.\photo-dedup.ps1 auto  "D:\Photos\birthday"            # index, pick best shots, write the report
-# open D:\Photos\birthday\.photo-dedup\report.html and check the picks
-.\photo-dedup.ps1 apply "D:\Photos\birthday" --confirm  # move duplicates to _dupes\
-.\photo-dedup.ps1 fix   "D:\Photos\birthday"            # write corrected copies to _fixed\
-.\photo-dedup.ps1 clean "D:\Photos\birthday"            # see what can be cleaned up
+```
+node app/setup.js
 ```
 
-The first run builds the container image. `auto` changes nothing in the folder
-apart from adding the `.photo-dedup` index.
+It creates the Python environment in `.venv`, fetches exiftool on Windows,
+downloads the two face models, installs Electron, and finishes with a check
+that everything is in place. It is safe to run again.
+
+Developed and tested on Windows. macOS and Linux use the same code and the same
+setup script but have not been tried yet.
+
+## Desktop app
+
+```
+photofocus-app.cmd        (Windows)
+./photofocus-app.sh       (macOS, Linux)
+```
+
+Open a folder, press Scan, then work through the four tabs. A folder can also be
+given when starting the app: `photofocus-app.cmd "D:\Photos\birthday"`.
+
+**Where things are kept.** The intended use is: copy a card's photos into a
+folder, open that folder, do the work there. Three rules hold throughout:
+
+- Original files are never changed. They can be *moved* inside the folder
+  (duplicates to `_dupes/`, or into dated folders by Organise), and each of
+  those moves can be undone. The only way an original is ever deleted is the
+  explicit "Delete permanently" of `_dupes/`.
+- Everything the tool produces or knows stays inside the folder: the index,
+  your picks and adjustments and the undo history in `.photofocus/`, the
+  corrected copies in `_fixed/`.
+- Once closed, the app remembers nothing about any folder: no list of folders,
+  no cached thumbnails. Open the folder again and everything is read back from
+  the folder itself. (Windows' own folder picker may still list recently used
+  folders; that is the system, not the app.)
+
+| Tab | What you do there |
+|---|---|
+| Overview | Scan, see the counts and unusual camera settings, move duplicates to `_dupes` (and undo it), organise the kept photos into dated folders (and undo it), write the corrected copies. |
+| Duplicates | Every group as thumbnails. **Keep this** / **Set aside** changes a pick, **Keep all** says "these are not duplicates", **Back to automatic** forgets your changes in a group. Click a photo for the large viewer: arrows step through photos and groups, `K` keeps, `X` sets aside. |
+| Colour | Every kept photo as its corrected copy will look. Click one to adjust it with a live preview: how much of the automatic white balance to use, warmth, tint, exposure, contrast and saturation. An adjustment can be applied to the photo's whole scene. |
+| Clean up | What the app has put in the folder, with buttons to remove the cache, the index, or (permanently) the duplicates. |
+
+The Duplicates tab also lists two kinds of group that are not duplicates within
+the folder:
+
+- **Worth a second look**: blurry photos, nearly black or blown-out frames,
+  screenshots and very short videos. Nothing here is set aside for you; set
+  aside the ones you agree with.
+- **Copies in another folder**: see below.
+
+With two or more folders open at once, **Duplicates across folders** (bottom of the
+sidebar) lists files that are byte-for-byte identical in two folders. You choose
+which folder keeps its copies; the other folder's copies are marked to be set
+aside and move only when you press Move duplicates in that folder. Only exact
+copies are compared across folders, and only folders that have been scanned. The
+mark records where the kept copy was at that moment: if you later remove that
+copy, restore the marked one from `_dupes` before deleting it.
+
+Picks and adjustments made by hand are stored in the folder's index. They survive
+a rescan, and the command line honours them too: `apply` moves what you set
+aside, and `fix` writes your adjustments. Adjustments only ever affect the copy
+in `_fixed`; `fix` rewrites just the photos adjusted since it last ran, and
+removes the copy of a photo you have set aside since.
+
+Outside photo folders the tool keeps only its own tools (exiftool on Windows,
+in `%LOCALAPPDATA%\photofocus`) and the face models (`~/.cache/photofocus-models`),
+nothing about your photos. The engine runs as a local process that listens on
+`127.0.0.1` only and accepts requests only from the app's own window. See
+[PLAN.md](PLAN.md) for what is planned next.
+
+## Command line
+
+The same engine without the window (`./photofocus.sh` on macOS and Linux):
+
+```powershell
+.\photofocus auto  "D:\Photos\birthday"            # index, pick best shots, write the report
+# open D:\Photos\birthday\.photofocus\report.html and check the picks
+.\photofocus apply "D:\Photos\birthday" --confirm  # move duplicates to _dupes\
+.\photofocus fix   "D:\Photos\birthday"            # write corrected copies to _fixed\
+.\photofocus clean "D:\Photos\birthday"            # see what can be cleaned up
+```
+
+`auto` changes nothing in the folder apart from adding the `.photofocus` index.
 
 ## Commands
 
@@ -32,11 +122,12 @@ apart from adding the `.photo-dedup` index.
 | `auto` | `scan` + `settings` + `pick` + `report` in one go. Moves and fixes nothing. |
 | `scan` | Index the folder; find exact duplicates (SHA-256), near-duplicates (perceptual hashes + burst timing) and RAW+JPEG pairs. |
 | `settings` | Report what the camera was set to and flag unusual settings (white balance off auto, monochrome picture style, exposure compensation, reduced JPEG size, ...). |
-| `pick` | Choose the best shot in every burst/retake group. `--redo` chooses again. |
+| `pick` | Choose the best shot in every burst/retake group, then list what is worth a second look (blurry, black, blown out, screenshots, very short videos) without setting any of it aside. `--redo` chooses again. |
 | `report` | Write `report.html` and `manifest.json`. The report shows every group as thumbnails with the keeper marked; click a photo for a large viewer (arrow keys step through photos and groups, click to zoom). It displays JPEG copies, so HEIC and RAW photos are viewable in any browser. Next to every kept photo it shows a white-balance-corrected preview (purple border) of what `fix` would write, so you can judge the correction before running it; `--strength 0-1` sets the preview strength, `--no-wb` leaves the previews out. |
 | `apply` | Move non-keepers to `_dupes/`. Dry run unless `--confirm`. |
 | `undo` | Reverse the last `apply`. |
 | `fix` | Fill `_fixed/` with everything worth uploading: a colour-corrected copy of every kept photo (named `IMG_1234_wb.jpg`), an unchanged copy of photos that needed nothing, and the kept videos. `--strength 0-1` sets how far auto-white-balance photos are corrected (default 0.6); `--force` redoes photos already fixed. |
+| `organise` | Move kept photos and videos into dated folders: `--layout year`, `year/month` (default) or `year/month/day`; `--rename` also puts the date and time in front of each name. A RAW, its JPEG and a Live Photo clip move together; files with no capture date, and files set aside as duplicates, stay put. Dry run unless `--confirm`; `--undo` puts the last run back. Copies already in `_fixed/` keep their old layout until `fix --force`. |
 | `clean` | Show what the tool left in the folder and remove chosen parts (see below). Dry run unless `--confirm`. |
 | `doctor` | Verify the runtime environment. |
 
@@ -98,28 +189,25 @@ copied, not moved, so they take their space twice until one copy is deleted.
 
 ## Disk use and cleanup
 
-Everything the tool writes is inside the folder you point it at. The container is
-removed after each run, so different photo sets never mix and nothing accumulates
-elsewhere.
+Everything the tool writes about a set of photos is inside the folder you point
+it at, so different photo sets never mix and nothing accumulates elsewhere.
 
 | Location | Contents | Remove with |
 |---|---|---|
-| `.photo-dedup/cache/` | reduced RAW previews, report thumbnails, viewer copies and white-balance previews | `clean --cache` (always safe, rebuilt on demand) |
+| `.photofocus/cache/` | reduced RAW previews, report thumbnails, viewer copies and white-balance previews | `clean --cache` (always safe, rebuilt on demand) |
 | `_dupes/` | duplicates moved aside by `apply` | `clean --dupes` (**permanent deletion**) |
-| `.photo-dedup/` | index, report, undo history | `clean --index` |
+| `.photofocus/` | index, report, undo history | `clean --index` |
 | `_fixed/` | corrected photos, unchanged photos and videos, i.e. the result | never removed by `clean` |
 
 `clean --all --confirm` removes the first three once you are happy with the result.
 
-## Running without the wrapper
+## Settings
 
-```bash
-docker build -t photo-dedup .
-docker run --rm -v "/path/to/photos:/media" photo-dedup auto /media
-```
+Environment variables, all optional:
 
-`docker compose` works too: set `PHOTO_DIR` in `.env` (see `.env.example`) and use
-`docker compose run --rm photo-dedup <command> /media`.
-
-`PHOTODEDUP_RAW_JPEG_POLICY` (`keep_both` default, `keep_raw`, `keep_jpeg`)
-controls what happens to RAW+JPEG pairs.
+| Variable | Effect |
+|---|---|
+| `PHOTOFOCUS_RAW_JPEG_POLICY` | What happens to RAW+JPEG pairs: `keep_both` (default), `keep_raw`, `keep_jpeg`. |
+| `PHOTOFOCUS_TOOLS` | Extra folders to search for exiftool and ffmpeg. |
+| `PHOTOFOCUS_MODELS` | Folder holding the face models, instead of `~/.cache/photofocus-models`. |
+| `PHOTOFOCUS_PYTHON` | The Python the app starts the engine with, instead of `.venv`. |

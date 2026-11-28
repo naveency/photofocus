@@ -1,0 +1,240 @@
+"""Long-running work for the desktop app: the same stages the CLI runs, but
+reporting progress to a `Job` the app can poll, and stoppable between files."""
+
+from __future__ import annotations
+
+import threading
+import time
+import traceback
+import uuid
+from pathlib import Path
+
+
+class Cancelled(Exception):
+    pass
+
+
+class Job:
+    def __init__(self, root: Path, action: str):
+        self.id = uuid.uuid4().hex[:12]
+        self.root, self.action = root, action
+        self.state = "running"          # running | done | failed | cancelled
+        self.stage, self.done, self.total = "starting", 0, 0
+        self.log: list[str] = []
+        self.result: dict | None = None
+        self.error: str | None = None
+        self.started = time.time()
+        self._cancel = threading.Event()
+
+    def begin(self, stage: str):
+        """Start a stage; returns its progress callback."""
+        self.check()
+        self.stage, self.done, self.total = stage, 0, 0
+
+        def progress(done: int, total: int):
+            self.done, self.total = done, total
+            self.check()
+        return progress
+
+    def say(self, line: str):
+        self.log.append(line)
+
+    def check(self):
+        if self._cancel.is_set():
+            raise Cancelled()
+
+    def cancel(self):
+        self._cancel.set()
+
+    def view(self) -> dict:
+        return {"id": self.id, "root": str(self.root), "action": self.action,
+                "state": self.state, "stage": self.stage, "done": self.done,
+                "total": self.total, "log": self.log[-50:], "result": self.result,
+                "error": self.error, "seconds": round(time.time() - self.started, 1)}
+
+
+def _human(n: int) -> str:
+    from photofocus.report import _human_bytes
+    return _human_bytes(n)
+
+
+def _scan(job: Job, conn, root: Path, opts: dict) -> dict:
+    from photofocus import (grouping, hashing, ingest, metadata, neardup, overrides,
+                            perceptual, pick, settings)
+
+    job.begin("Finding files")
+    c = ingest.ingest(conn, root)
+    job.say(f"{c['total']} media files ({c['added']} new, {c['changed']} changed, "
+            f"{c['removed']} gone)")
+    metadata.extract(conn, root, progress=job.begin("Reading dates and camera details"))
+    hashing.hash_all(conn, root, progress=job.begin("Looking for exact copies"))
+    g = grouping.rebuild_exact(conn)
+    job.say(f"{g['groups']} groups of exact copies, {_human(g['reclaimable_bytes'])} in the copies")
+    perceptual.compute(conn, root, progress=job.begin("Comparing how photos look"))
+    job.begin("Grouping similar shots")
+    neardup.rebuild_near(conn)
+    settings.extract(conn, root, progress=job.begin("Reading camera settings"))
+    st = pick.run(conn, root, progress=job.begin("Choosing the best shot in each group"))
+    if st["groups_in"]:
+        job.say(f"{st['groups_out']} groups of similar shots: {st['kept']} files kept, "
+                f"{st['moves']} marked as duplicates")
+    _cull(job, conn, root)
+    kept = overrides.reapply(conn)
+    if kept:
+        job.say(f"{kept} of your own picks kept as they were")
+    return {"files": c["total"]}
+
+
+def _cull(job: Job, conn, root: Path) -> None:
+    from photofocus import cull
+
+    found = cull.rebuild(conn, root, progress=job.begin("Looking for blurry and accidental shots"))
+    if found:
+        names = {"blurry": "blurry", "dark": "nearly black", "bright": "blown out",
+                 "screenshot": "screenshots", "short": "very short videos"}
+        job.say("Worth a second look: " + ", ".join(f"{n} {names[k]}" for k, n in found.items()))
+
+
+def _repick(job: Job, conn, root: Path, opts: dict) -> dict:
+    """Forget the hand-made picks for some files and choose again automatically."""
+    from photofocus import grouping, neardup, overrides, pick, settings
+
+    ids = [int(i) for i in opts.get("file_ids") or []]
+    overrides.clear(conn, ids)
+    # Copies of files kept in another folder go back to being set aside.
+    conn.executemany(
+        "UPDATE group_members SET role='move' WHERE file_id=? AND group_id IN "
+        "(SELECT id FROM groups WHERE kind='cross')", [(i,) for i in ids])
+    job.begin("Grouping similar shots")
+    grouping.rebuild_exact(conn)
+    neardup.rebuild_near(conn)
+    settings.extract(conn, root, progress=job.begin("Reading camera settings"))
+    pick.run(conn, root, progress=job.begin("Choosing the best shot in each group"))
+    _cull(job, conn, root)
+    overrides.reapply(conn)
+    return {}
+
+
+def _organise(job: Job, conn, root: Path, opts: dict) -> dict:
+    from photofocus import organise
+
+    st = organise.apply(conn, root, str(opts.get("layout") or organise.DEFAULT_LAYOUT),
+                        bool(opts.get("rename")), progress=job.begin("Moving photos into dated folders"))
+    job.say(f"Moved {st['moved']} files into dated folders"
+            + (f"; {st['skipped']} left alone (a file with that name is already there)" if st["skipped"] else "")
+            + (f"; {st['undated']} have no date and stayed put" if st["undated"] else ""))
+    return st
+
+
+def _organise_undo(job: Job, conn, root: Path, opts: dict) -> dict:
+    from photofocus import organise
+
+    st = organise.undo(conn, root, progress=job.begin("Putting files back"))
+    job.say(f"Put {st['restored']} files back"
+            + (f"; {st['skipped']} could not be put back (missing, or the old place is taken)"
+               if st["skipped"] else ""))
+    return st
+
+
+def _apply(job: Job, conn, root: Path, opts: dict) -> dict:
+    from photofocus import apply
+
+    st = apply.apply(conn, root, progress=job.begin("Moving duplicates to _dupes"))
+    job.say(f"Moved {st['moved']} files ({_human(st['bytes'])}) to _dupes"
+            + (f"; {st['skipped']} skipped, already there" if st["skipped"] else ""))
+    return st
+
+
+def _undo(job: Job, conn, root: Path, opts: dict) -> dict:
+    from photofocus import apply
+
+    st = apply.undo(conn, root, progress=job.begin("Putting files back"))
+    job.say(f"Restored {st['restored']} files"
+            + (f"; {st['skipped']} could not be restored (missing, or the original place is taken)"
+               if st["skipped"] else ""))
+    return st
+
+
+def _fix(job: Job, conn, root: Path, opts: dict) -> dict:
+    from photofocus import fix, settings
+
+    settings.extract(conn, root, progress=job.begin("Reading camera settings"))
+    st = fix.run(conn, root, strength=float(opts.get("strength", fix.AWB_STRENGTH)),
+                 force=bool(opts.get("force")), progress=job.begin("Writing corrected copies"))
+    job.say(f"{st['shots']} photos: {st['developed']} RAW developed, {st['corrected']} corrected, "
+            f"{st['copied']} copied unchanged, {st['skipped']} already done, {st['failed']} failed")
+    if st["videos"]:
+        job.say(f"{st['videos']} videos: {st['videos_copied']} copied, "
+                f"{st['videos_skipped']} already there")
+    if st["stale_removed"]:
+        job.say(f"{st['stale_removed']} copies of photos since set aside removed from _fixed")
+    return st
+
+
+def _clean(job: Job, conn, root: Path, opts: dict) -> dict:
+    from photofocus import clean, fix
+
+    parts = [p for p in opts.get("parts") or [] if p in clean.PARTS]
+    if "dupes" in parts and "index" not in parts:
+        conn.execute("DELETE FROM moves")   # nothing left to undo
+        conn.commit()
+    conn.close()
+    fix.forget(root)
+    job.begin("Removing " + ", ".join(parts))
+    freed = clean.remove(root, parts)
+    job.say(f"Removed {', '.join(parts)}: {_human(freed)} freed")
+    return {"freed": freed, "parts": parts}
+
+
+ACTIONS = {"scan": _scan, "repick": _repick, "apply": _apply, "undo": _undo,
+           "fix": _fix, "clean": _clean, "organise": _organise, "organise_undo": _organise_undo}
+
+_jobs: dict[str, Job] = {}
+_lock = threading.Lock()
+
+
+def running() -> Job | None:
+    return next((j for j in _jobs.values() if j.state == "running"), None)
+
+
+def get(job_id: str) -> Job | None:
+    return _jobs.get(job_id)
+
+
+def start(root: Path, action: str, opts: dict | None = None) -> Job:
+    """Start a job on its own thread. One at a time: they are CPU and disk heavy,
+    and two on the same folder would trip over each other."""
+    if action not in ACTIONS:
+        raise ValueError(f"unknown action: {action}")
+    with _lock:
+        busy = running()
+        if busy is not None:
+            raise RuntimeError(f"busy: {busy.action} is still running")
+        job = Job(root, action)
+        _jobs[job.id] = job
+
+    def work():
+        from photofocus import db, fix
+
+        conn = None
+        try:
+            conn = db.connect(root)
+            job.result = ACTIONS[action](job, conn, root, opts or {})
+            job.state = "done"
+        except Cancelled:
+            job.state = "cancelled"
+            job.say("Stopped. What was finished so far is kept.")
+        except Exception as e:  # noqa: BLE001
+            job.state, job.error = "failed", f"{type(e).__name__}: {e}"
+            traceback.print_exc()
+        finally:
+            try:
+                if conn is not None:
+                    conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            fix.forget(root)
+            job.stage = "finished"
+
+    threading.Thread(target=work, name=f"job-{action}", daemon=True).start()
+    return job

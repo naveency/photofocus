@@ -1,0 +1,556 @@
+"""Local API for the desktop app.
+
+    python -m photofocus.server
+
+Listens on 127.0.0.1 only, on a free port it prints as `PORT=<n>` on its first
+line of output. Every request must carry the token from PHOTOFOCUS_TOKEN (header
+`X-Token`, or `t=` in the query for images and video), and can only touch
+folders that are open in the app. Nothing here talks to the network, and nothing
+about a folder is kept outside that folder.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import mimetypes
+import os
+import secrets
+import sys
+import threading
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from photofocus import ACRONYM, __version__, runtime
+
+TOKEN = os.environ.get("PHOTOFOCUS_TOKEN") or secrets.token_urlsafe(24)
+_render_slots = threading.Semaphore(3)   # image rendering is CPU heavy
+_library_lock = threading.Lock()
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+# --- the folders open in this session ------------------------------------------
+#
+# Held in memory only, on purpose: once the app is closed it remembers nothing
+# about any folder. Everything known about a folder (index, picks, adjustments,
+# undo history) lives inside that folder, in .photofocus, and is read from
+# there when the folder is opened again.
+
+_open_folders: list[str] = []
+
+
+def library() -> list[str]:
+    return list(_open_folders)
+
+
+def _save_library(folders: list[str]) -> None:
+    _open_folders[:] = folders
+
+
+def _forget_saved_list() -> None:
+    """Earlier versions kept the folder list on disk. Remove that file."""
+    try:
+        (runtime.home() / "library.json").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _same(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
+def _root(value) -> Path:
+    """The folder a request names, which must be one from the library."""
+    if not value:
+        raise ApiError(400, "no folder given")
+    match = next((p for p in library() if _same(p, str(value))), None)
+    if match is None:
+        raise ApiError(403, "that folder is not open in the app")
+    root = Path(match)
+    if not root.is_dir():
+        raise ApiError(404, f"folder not found: {root}")
+    return root
+
+
+def _indexed(root: Path) -> bool:
+    from photofocus import db
+    return db.db_path(root).is_file()
+
+
+def _connect(root: Path):
+    from photofocus import db
+    if not _indexed(root):
+        raise ApiError(409, "this folder has not been scanned yet")
+    return db.connect(root)
+
+
+def _folder_card(path: str) -> dict:
+    root = Path(path)
+    card = {"path": path, "name": root.name or path, "exists": root.is_dir(),
+            "indexed": False, "files": 0, "to_move": 0}
+    if card["exists"] and _indexed(root):
+        from photofocus import db
+        try:
+            conn = db.connect(root)
+            card["indexed"] = True
+            card["files"] = conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+            card["to_move"] = conn.execute(
+                "SELECT COUNT(DISTINCT file_id) FROM group_members WHERE role='move'").fetchone()[0]
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+    return card
+
+
+# --- handlers -----------------------------------------------------------------
+
+def api_status(q, body):
+    from photofocus import jobs
+    job = jobs.running()
+    return {"version": __version__, "acronym": [list(a) for a in ACRONYM],
+            "job": job.view() if job else None}
+
+
+def api_library(q, body):
+    return {"folders": [_folder_card(p) for p in library()]}
+
+
+def api_library_add(q, body):
+    path = str(Path(str(body.get("path") or "")).resolve())
+    if not Path(path).is_dir():
+        raise ApiError(400, f"not a folder: {path}")
+    with _library_lock:
+        folders = library()
+        if not any(_same(p, path) for p in folders):
+            folders.append(path)
+            _save_library(folders)
+    return api_library(q, body)
+
+
+def api_library_remove(q, body):
+    """Close a folder. Nothing in the folder is touched; its index stays in it."""
+    path = str(body.get("path") or "")
+    with _library_lock:
+        _save_library([p for p in library() if not _same(p, path)])
+    return api_library(q, body)
+
+
+def api_summary(q, body):
+    from photofocus import apply, clean, organise, report
+
+    root = _root(q.get("root"))
+    use = {k: {"bytes": v["bytes"], "files": v["files"], "path": str(v["path"])}
+           for k, v in clean.usage(root).items()}
+    if not _indexed(root):
+        return {"indexed": False, "usage": use, "root": str(root)}
+    conn = _connect(root)
+    try:
+        data = report.collect(conn)
+        todo = apply.plan(conn, root)
+        last = conn.execute("SELECT MAX(applied_at) FROM moves").fetchone()[0]
+        undoable = conn.execute("SELECT COUNT(*) FROM moves WHERE applied_at=?",
+                                (last,)).fetchone()[0] if last else 0
+        return {
+            "indexed": True, "root": str(root), "summary": data["summary"],
+            "settings": data["settings"], "usage": use,
+            "to_move": {"files": len(todo), "bytes": sum(m["size"] for m in todo)},
+            "undoable": undoable,
+            "moved_aside": conn.execute("SELECT COUNT(*) FROM moves").fetchone()[0],
+            "fixed": conn.execute("SELECT COUNT(*) FROM fixes").fetchone()[0],
+            "organise_undoable": organise.undoable(conn),
+            "picks_by_hand": conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0],
+            "adjusted": conn.execute("SELECT COUNT(*) FROM adjust").fetchone()[0],
+        }
+    finally:
+        conn.close()
+
+
+def api_groups(q, body):
+    from photofocus import report
+
+    root = _root(q.get("root"))
+    conn = _connect(root)
+    try:
+        data = report.collect(conn)
+        by_hand = {r["file_id"] for r in conn.execute("SELECT file_id FROM decisions")}
+        moved = {r["from_path"] for r in conn.execute("SELECT from_path FROM moves")}
+        order = {"keeper": 0, "keep_both": 0, "undecided": 1, "move": 2}
+        for g in data["groups"]:
+            g["category"] = report._group_kind(g)
+            for m in g["members"]:
+                m["by_hand"] = m["file_id"] in by_hand
+                m["moved"] = m["rel_path"] in moved
+            g["members"].sort(key=lambda m: (m["file_kind"] == "video", m["capture_time"] or "",
+                                             m["rel_path"]))
+            g["sort"] = min(order.get(m["role"], 3) for m in g["members"])
+        return {"groups": data["groups"]}
+    finally:
+        conn.close()
+
+
+def api_role(q, body):
+    """Keep or set aside files by hand."""
+    from photofocus import overrides
+
+    root = _root(body.get("root"))
+    ids = [int(i) for i in body.get("file_ids") or []]
+    conn = _connect(root)
+    try:
+        overrides.set_roles(conn, ids, str(body.get("role")))
+    except ValueError as e:
+        raise ApiError(400, str(e)) from e
+    finally:
+        conn.close()
+    return {"ok": True}
+
+
+def api_photos(q, body):
+    """Every photo being kept, in scene order: what `fix` will write."""
+    from photofocus import adjust, fix
+
+    root = _root(q.get("root"))
+    conn = _connect(root)
+    try:
+        adjs = adjust.load(conn)
+        fixed = {r["file_id"]: r for r in conn.execute(
+            "SELECT file_id, out_path, note, adj FROM fixes")}
+        out = []
+        for n, scene in enumerate(fix._scenes(fix._candidates(conn))):
+            for it in scene:
+                adj = adjs.get(it["id"])
+                row = fixed.get(it["id"])
+                stale = row is not None and (row["adj"] or "") != adjust.sig(adj or adjust.DEFAULT)
+                out.append({
+                    "file_id": it["id"], "rel_path": it["rel_path"], "kind": it["kind"],
+                    "capture_time": it["capture_time"], "camera": it["camera"],
+                    "wb_mode": it["wb_mode"], "scene": n, "adj": adj,
+                    "fixed": row["out_path"] if row is not None else None,
+                    "fixed_note": row["note"] if row is not None else None,
+                    "fixed_stale": stale,
+                })
+        return {"photos": out, "defaults": adjust.DEFAULT, "ranges": adjust.RANGES}
+    finally:
+        conn.close()
+
+
+def api_adjust(q, body):
+    from photofocus import adjust
+
+    root = _root(body.get("root"))
+    ids = [int(i) for i in body.get("file_ids") or []]
+    conn = _connect(root)
+    try:
+        return {"adj": adjust.save(conn, ids, body.get("adj"))}
+    finally:
+        conn.close()
+
+
+def api_organise_plan(q, body):
+    """What organising this folder would do, without doing it."""
+    from photofocus import organise
+
+    root = _root(q.get("root"))
+    conn = _connect(root)
+    try:
+        todo = organise.plan(conn, root, q.get("layout") or organise.DEFAULT_LAYOUT,
+                             q.get("rename") == "1")
+    except ValueError as e:
+        raise ApiError(400, str(e)) from e
+    finally:
+        conn.close()
+    moves = todo.pop("moves")
+    return {**todo, "files": len(moves),
+            "folders": len({m["to"].rsplit("/", 1)[0] for m in moves}),
+            "examples": moves[:6]}
+
+
+def api_across(q, body):
+    """Files that exist in more than one of the scanned folders."""
+    from photofocus import library as lib
+
+    roots = [Path(p) for p in library() if Path(p).is_dir()]
+    return {"pairs": lib.pairs(roots), "scanned": sum(1 for r in roots if _indexed(r)),
+            "folders": len(roots)}
+
+
+def api_across_resolve(q, body):
+    from photofocus import fix, jobs
+    from photofocus import library as lib
+
+    keep, aside = _root(body.get("keep")), _root(body.get("aside"))
+    if jobs.running() is not None:
+        raise ApiError(409, "busy: wait for the current job to finish")
+    try:
+        marked = lib.resolve(keep, aside)
+    except ValueError as e:
+        raise ApiError(400, str(e)) from e
+    fix.forget(aside)
+    return {"marked": marked}
+
+
+def api_job_start(q, body):
+    from photofocus import jobs
+
+    root = _root(body.get("root"))
+    action = str(body.get("action"))
+    if action != "scan" and not _indexed(root):
+        raise ApiError(409, "this folder has not been scanned yet")
+    try:
+        return jobs.start(root, action, body.get("options") or {}).view()
+    except ValueError as e:
+        raise ApiError(400, str(e)) from e
+    except RuntimeError as e:
+        raise ApiError(409, str(e)) from e
+
+
+def api_job(q, body):
+    from photofocus import jobs
+    job = jobs.get(q.get("id") or "")
+    if job is None:
+        raise ApiError(404, "no such job")
+    return job.view()
+
+
+def api_job_cancel(q, body):
+    from photofocus import jobs
+    job = jobs.get(str(body.get("id") or ""))
+    if job is None:
+        raise ApiError(404, "no such job")
+    job.cancel()
+    return job.view()
+
+
+GET = {"/api/status": api_status, "/api/library": api_library, "/api/summary": api_summary,
+       "/api/groups": api_groups, "/api/photos": api_photos, "/api/job": api_job,
+       "/api/organise/plan": api_organise_plan, "/api/across": api_across}
+POST = {"/api/library/add": api_library_add, "/api/library/remove": api_library_remove,
+        "/api/role": api_role, "/api/adjust": api_adjust, "/api/job": api_job_start,
+        "/api/job/cancel": api_job_cancel, "/api/across/resolve": api_across_resolve}
+
+
+# --- images and original files --------------------------------------------------
+
+def _image(q) -> tuple[bytes, str]:
+    """A JPEG for one file: 'thumb' and 'view' show it as it is, 'fixed' shows it
+    as `fix` would write it (with `adj` as JSON to try out an adjustment)."""
+    from photofocus import adjust, fix, imaging
+    from photofocus.db import DB_DIRNAME
+
+    root = _root(q.get("root"))
+    fid = int(q.get("id") or 0)
+    kind = q.get("kind") or "thumb"
+    conn = _connect(root)
+    try:
+        if kind == "fixed":
+            edge = max(64, min(2048, int(q.get("edge") or 1600)))
+            adj = adjust.normalise(json.loads(q["adj"])) if q.get("adj") else None
+            with _render_slots:
+                res = fix.render(conn, root, fid, adj, edge)
+            if res is None:
+                raise ApiError(404, "no preview for this file")
+            buf = io.BytesIO()
+            res[0].save(buf, "JPEG", quality=86)
+            return buf.getvalue(), "image/jpeg"
+        row = conn.execute(
+            "SELECT f.rel_path, f.kind, s.orientation FROM files f "
+            "LEFT JOIN settings s ON s.file_id=f.id WHERE f.id=?", (fid,)).fetchone()
+        if row is None:
+            raise ApiError(404, "no such file")
+        big = kind == "view" and row["kind"] != "video"
+        with _render_slots:
+            rel = imaging.thumb_rel(root, fid, row["rel_path"], row["kind"], row["orientation"],
+                                    edge=2048 if big else 360, folder="view" if big else "thumbs")
+        if rel is None:
+            raise ApiError(404, "no preview for this file")
+        return (root / DB_DIRNAME / rel).read_bytes(), "image/jpeg"
+    finally:
+        conn.close()
+
+
+def _original(q) -> Path:
+    """The original of an indexed file (for playing videos). Looked up by id, so
+    a request can never name a path of its own."""
+    from photofocus.media import DUPES_DIRNAME
+
+    root = _root(q.get("root"))
+    conn = _connect(root)
+    try:
+        row = conn.execute("SELECT rel_path FROM files WHERE id=?",
+                           (int(q.get("id") or 0),)).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise ApiError(404, "no such file")
+    for p in (root / row["rel_path"], root / DUPES_DIRNAME / row["rel_path"]):
+        if p.is_file():
+            return p
+    raise ApiError(404, "the file is no longer there")
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "photofocus"
+
+    def log_message(self, fmt, *args):  # quiet: the app shows its own progress
+        pass
+
+    def _cors(self):
+        # The window loads its page from disk, so its requests are cross-origin.
+        # The token, not the origin, is what guards the API.
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "X-Token, Content-Type")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+
+    def _send(self, status: int, data: bytes, ctype: str, cache: str = "no-store"):
+        self.send_response(status)
+        self._cors()
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", cache)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _json(self, status: int, obj):
+        self._send(status, json.dumps(obj).encode("utf-8"), "application/json")
+
+    def _authorised(self, q) -> bool:
+        given = self.headers.get("X-Token") or q.get("t") or ""
+        host = (self.headers.get("Host") or "").split(":")[0]
+        return host in ("127.0.0.1", "localhost") and secrets.compare_digest(given, TOKEN)
+
+    def _file(self, path: Path):
+        size = path.stat().st_size
+        start, end = 0, size - 1
+        rng = self.headers.get("Range") or ""
+        partial = rng.startswith("bytes=")
+        if partial:
+            a, _, b = rng[6:].partition("-")
+            try:
+                start = int(a) if a else max(0, size - int(b))
+                end = min(size - 1, int(b)) if a and b else size - 1
+            except ValueError:
+                partial, start, end = False, 0, size - 1
+        if start > end or start >= size:
+            self.send_response(416)
+            self._cors()
+            self.send_header("Content-Range", f"bytes */{size}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(206 if partial else 200)
+        self._cors()
+        self.send_header("Content-Type", mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        with open(path, "rb") as f:
+            f.seek(start)
+            left = end - start + 1
+            while left > 0:
+                chunk = f.read(min(1 << 20, left))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
+
+    def _handle(self, method: str):
+        url = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        try:
+            if not self._authorised(q):
+                raise ApiError(401, "not authorised")
+            body = {}
+            if method == "POST":
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                body = json.loads(raw or b"{}")
+                if not isinstance(body, dict):
+                    raise ApiError(400, "expected a JSON object")
+            if method == "GET" and url.path == "/img":
+                data, ctype = _image(q)
+                # The URL carries a version, so a changed image has a new URL.
+                return self._send(200, data, ctype, "private, max-age=86400")
+            if method == "GET" and url.path == "/file":
+                return self._file(_original(q))
+            fn = (GET if method == "GET" else POST).get(url.path)
+            if fn is None:
+                raise ApiError(404, "not found")
+            self._json(200, fn(q, body))
+        except ApiError as e:
+            self._json(e.status, {"error": str(e)})
+        except (BrokenPipeError, ConnectionError):
+            pass   # the window stopped waiting (scrolled on, or closed)
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            try:
+                self._json(500, {"error": f"{type(e).__name__}: {e}"})
+            except Exception:  # noqa: BLE001
+                pass
+
+    def do_GET(self):
+        self._handle("GET")
+
+    def do_POST(self):
+        self._handle("POST")
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._cors()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+def _exit_with(pid: int) -> None:
+    """Block until process `pid` has ended, then end this process too."""
+    import time
+
+    if sys.platform == "win32":
+        import ctypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        handle = k32.OpenProcess(0x00100000, 0, pid)   # SYNCHRONIZE
+        if not handle:
+            return   # cannot watch it; the app still stops us when it quits normally
+        k32.WaitForSingleObject(handle, 0xFFFFFFFF)
+    else:
+        while os.getppid() == pid:
+            time.sleep(1)
+    os._exit(0)
+
+
+def main() -> int:
+    runtime.setup(gui=True)
+    _forget_saved_list()
+    httpd = ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("PHOTOFOCUS_PORT") or 0)), Handler)
+    httpd.daemon_threads = True
+    print(f"PORT={httpd.server_address[1]}", flush=True)
+    if not os.environ.get("PHOTOFOCUS_TOKEN"):
+        print(f"TOKEN={TOKEN}", flush=True)
+
+    # Started by the app, which passes its process id: when the app goes away,
+    # however it goes, so do we. (Not done by waiting for stdin to close: on
+    # Windows a thread blocked reading a pipe stalls other threads the moment
+    # they load a native library such as numpy.)
+    parent = os.environ.get("PHOTOFOCUS_PARENT_PID")
+    if parent and parent.isdigit():
+        threading.Thread(target=_exit_with, args=(int(parent),), daemon=True).start()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

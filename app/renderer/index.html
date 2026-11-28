@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src http://127.0.0.1:* data:; media-src http://127.0.0.1:*; connect-src http://127.0.0.1:*">
+  <title>Photo Focus</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside id="side">
+    <div class="brand">Photo Focus</div>
+    <div class="side-label">Open folders</div>
+    <nav id="folders"></nav>
+    <button id="across" class="btn ghost wide" hidden>Duplicates across folders</button>
+    <button id="add-folder" class="btn ghost wide">+ Open folder</button>
+    <button id="about" class="side-link">About Photo Focus</button>
+    <div class="side-foot" id="version"></div>
+  </aside>
+
+  <main>
+    <header id="head">
+      <div class="head-title">
+        <h1 id="folder-name">Photo Focus</h1>
+        <div id="folder-path" class="muted"></div>
+      </div>
+      <nav id="tabs" hidden>
+        <button data-tab="overview">Overview</button>
+        <button data-tab="duplicates">Duplicates</button>
+        <button data-tab="colour">Colour</button>
+        <button data-tab="cleanup">Clean up</button>
+      </nav>
+    </header>
+    <section id="view"></section>
+    <footer id="jobbar" hidden>
+      <div class="job-text"><b id="job-stage"></b> <span id="job-count" class="muted"></span></div>
+      <div class="bar"><div id="job-fill"></div></div>
+      <button id="job-stop" class="btn small">Stop</button>
+      <button id="job-close" class="btn small" hidden>Dismiss</button>
+    </footer>
+  </main>
+
+  <div id="viewer" hidden>
+    <div class="viewer-top">
+      <div id="viewer-cap" class="grow"></div>
+      <button id="viewer-keep" class="btn small">Keep (K)</button>
+      <button id="viewer-move" class="btn small">Set aside (X)</button>
+      <button id="viewer-close" class="btn small">Close (Esc)</button>
+    </div>
+    <div id="viewer-stage"><img id="viewer-img" alt=""><video id="viewer-video" controls hidden></video></div>
+    <div id="viewer-strip"></div>
+  </div>
+
+  <div id="modal" hidden>
+    <div class="modal-box">
+      <h2 id="modal-title"></h2>
+      <div id="modal-body"></div>
+      <div class="modal-actions">
+        <button id="modal-cancel" class="btn">Cancel</button>
+        <button id="modal-ok" class="btn primary"></button>
+      </div>
+    </div>
+  </div>
+  <div id="toast" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

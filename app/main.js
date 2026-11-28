@@ -1,0 +1,192 @@
+// Photo Focus desktop app: a window over the Python engine.
+//
+// The engine runs as a child process (python -m photofocus.server) listening on
+// 127.0.0.1 only. This process starts it, hands the window its port and a
+// one-time token, and provides the few things a web page cannot do itself:
+// the folder picker and opening folders in Explorer.
+
+const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { spawn } = require('child_process');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const repo = path.resolve(__dirname, '..');
+const token = crypto.randomBytes(24).toString('hex');
+let engine = null;
+let port = null;
+let win = null;
+
+function findPython() {
+  const candidates = [
+    process.env.PHOTOFOCUS_PYTHON,
+    path.join(repo, '.venv', 'Scripts', 'python.exe'),
+    path.join(repo, '.venv', 'bin', 'python'),
+  ].filter(Boolean);
+  return candidates.find((p) => fs.existsSync(p));
+}
+
+function startEngine() {
+  return new Promise((resolve, reject) => {
+    const python = findPython();
+    if (!python) {
+      reject(new Error(
+        'No Python environment found for the engine.\n\n' +
+        `Expected ${path.join(repo, '.venv')} (see "Desktop app" in README.md), ` +
+        'or set PHOTOFOCUS_PYTHON to a python.exe that has photofocus installed.'));
+      return;
+    }
+    engine = spawn(python, ['-m', 'photofocus.server'], {
+      cwd: repo,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        PHOTOFOCUS_TOKEN: token,
+        PHOTOFOCUS_PARENT_PID: String(process.pid),   // the engine exits when this process does
+        PYTHONUTF8: '1',
+        PYTHONUNBUFFERED: '1',
+      },
+    });
+    let out = '';
+    let err = '';
+    engine.stdout.on('data', (chunk) => {
+      if (port) return;
+      out += chunk;
+      const m = out.match(/PORT=(\d+)/);
+      if (m) { port = Number(m[1]); resolve(port); }
+    });
+    engine.stderr.on('data', (chunk) => {
+      err = (err + chunk).slice(-4000);
+      process.stderr.write(chunk);
+    });
+    engine.on('error', reject);
+    engine.on('exit', (code) => {
+      const wasRunning = port !== null;
+      engine = null;
+      if (!wasRunning) {
+        reject(new Error(`The engine stopped while starting (exit code ${code}).\n\n${err}`));
+      } else if (!app.isQuitting) {
+        dialog.showErrorBox('Photo Focus', `The engine stopped unexpectedly (exit code ${code}).\n\n${err}`);
+        app.quit();
+      }
+    });
+  });
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1440,
+    height: 920,
+    minWidth: 960,
+    minHeight: 600,
+    backgroundColor: '#15171a',
+    autoHideMenuBar: true,
+    title: 'Photo Focus',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      // A session that lives in memory only: no cache of thumbnails or anything
+      // else about a photo folder is left on disk when the app closes.
+      partition: 'photofocus-in-memory',
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  // The page is local and never navigates; anything else opens in the browser.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+}
+
+// A folder given on the command line (or dropped on the launcher) opens at start.
+function folderArgument() {
+  const given = process.argv.slice(1).filter((a) => !a.startsWith('-'));
+  return given.reverse().find((a) => {
+    try {
+      return path.resolve(a) !== __dirname && fs.statSync(a).isDirectory();
+    } catch (e) { return false; }
+  }) || null;
+}
+
+ipcMain.handle('config', () => ({
+  port, token, version: app.getVersion(),
+  openFolder: folderArgument() && path.resolve(folderArgument()),
+}));
+
+ipcMain.handle('pick-folder', async () => {
+  const res = await dialog.showOpenDialog(win, {
+    title: 'Choose a folder of photos',
+    properties: ['openDirectory'],
+  });
+  return res.canceled ? null : res.filePaths[0];
+});
+
+ipcMain.handle('open-folder', async (_e, target) => {
+  if (typeof target !== 'string' || !fs.existsSync(target)) return false;
+  if (fs.statSync(target).isDirectory()) return (await shell.openPath(target)) === '';
+  shell.showItemInFolder(target);
+  return true;
+});
+
+// Development aid: PHOTOFOCUS_SHOTS names a JSON file of [{name, js, wait}]
+// steps; each runs `js` in the window, waits, and saves a screenshot.
+async function runShots() {
+  const steps = JSON.parse(fs.readFileSync(process.env.PHOTOFOCUS_SHOTS, 'utf8'));
+  const dir = process.env.PHOTOFOCUS_SHOT_DIR || path.dirname(process.env.PHOTOFOCUS_SHOTS);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  await sleep(1500);
+  for (const step of steps) {
+    try {
+      if (step.js) {
+        const r = await win.webContents.executeJavaScript(step.js, true);
+        if (r !== undefined) console.log(`[${step.name}]`, JSON.stringify(r));
+      }
+    } catch (e) {
+      console.log(`[${step.name}] error: ${e.message}`);
+    }
+    await sleep(step.wait || 800);
+    if (step.name) {
+      const image = await win.webContents.capturePage();
+      fs.writeFileSync(path.join(dir, `${step.name}.png`), image.toPNG());
+    }
+  }
+  app.quit();
+}
+
+app.on('before-quit', () => {
+  app.isQuitting = true;
+  if (engine) engine.kill();
+});
+app.on('window-all-closed', () => app.quit());
+
+// The window's session lives in memory, so nothing about a photo folder is
+// written to the app's profile folder. Versions before that did cache
+// thumbnails there (and under the tool's earlier name): clear those out.
+async function clearOldTraces() {
+  const { session } = require('electron');
+  try {
+    await session.defaultSession.clearCache();
+    await session.defaultSession.clearStorageData();
+    fs.rmSync(path.join(app.getPath('appData'), 'Photo Dedup'), { recursive: true, force: true });
+  } catch (e) { /* in use or already gone: nothing to do */ }
+}
+
+app.whenReady().then(async () => {
+  await clearOldTraces();
+  try {
+    await startEngine();
+  } catch (e) {
+    dialog.showErrorBox('Photo Focus could not start', e.message);
+    app.quit();
+    return;
+  }
+  createWindow();
+  if (process.env.PHOTOFOCUS_SHOTS) {
+    win.webContents.on('console-message', (e) => console.log('[page]', e.message));
+    win.webContents.once('did-finish-load', runShots);
+  }
+});

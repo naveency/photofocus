@@ -1,0 +1,30 @@
+"""photofocus: clean up a folder of photos and videos.
+
+The name spells out what the tool does:
+
+    F  Find duplicates
+    O  Organise
+    C  Correct colour
+    U  Upload
+    S  Select the best shot
+
+Everything runs on the machine itself. The engine is this package; the desktop
+app in app/ is a window over it, and `photofocus` is its command line.
+"""
+
+__version__ = "0.3.0"
+
+# (letter, what it stands for, whether the tool does it yet). The app's About
+# box and the command line's help are written from this.
+ACRONYM = (
+    ("F", "Find duplicates", True),
+    ("O", "Organise", True),
+    ("C", "Correct colour", True),
+    ("U", "Upload", False),
+    ("S", "Select the best shot", True),
+)
+
+
+def about() -> str:
+    lines = [f"  {letter}  {text}{'' if done else '  (planned)'}" for letter, text, done in ACRONYM]
+    return "FOCUS stands for:\n" + "\n".join(lines)

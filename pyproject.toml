@@ -1,7 +1,7 @@
 [project]
-name = "photo-dedup"
-version = "0.2.0"
-description = "Deterministic-first photo/video de-duplication for a local media library, with AI (Claude Code CLI) used only for unresolved near-tie groups."
+name = "photofocus"
+version = "0.3.0"
+description = "Clean up a folder of photos and videos. FOCUS: Find duplicates, Organise, Correct colour, Upload, Select the best shot."
 requires-python = ">=3.11"
 dependencies = [
     "Pillow>=10.3",
@@ -15,11 +15,11 @@ dependencies = [
 ]
 
 [project.scripts]
-photo-dedup = "photodedup.cli:main"
+photofocus = "photofocus.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["photodedup*"]
+include = ["photofocus*"]

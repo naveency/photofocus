@@ -1,0 +1,217 @@
+"""Stage 5 (local) — choose the best shot in every group the deterministic
+ranking left 'undecided' (bursts and retakes of the same scene).
+
+Ranking, in order:
+  1. fewest faces with closed eyes (a face missing from a frame, or one whose eyes
+     couldn't be read, counts as a smaller penalty)
+  2. sharpest faces (whole-image sharpness when the group has no faces)
+  3. resolution
+
+A RAW and its camera JPEG are one *shot*: they are judged once and kept or moved
+together (subject to PHOTOFOCUS_RAW_JPEG_POLICY).
+
+Near-duplicate grouping chains similar photos together (A~B, B~C => one group),
+which can string a long sequence of different moments into one group. Before
+picking, each group is therefore split so every shot in a sub-group resembles
+that sub-group's first shot; only then is one keeper chosen per sub-group."""
+
+from __future__ import annotations
+
+import json
+from pathlib import PurePosixPath
+
+from photofocus import imaging, neardup
+from photofocus.bktree import hamming
+from photofocus.faces import ANALYSIS_EDGE, FaceScorer
+from photofocus.grouping import _keeper_sort_key
+
+_MISSING_FACE_PENALTY = 0.5
+_UNKNOWN_EYES_PENALTY = 0.25
+
+
+def _shot_key(rel_path: str) -> tuple[str, str]:
+    p = PurePosixPath(rel_path)
+    return (str(p.parent).lower(), p.stem.lower())
+
+
+def _load_group(conn, gid: int) -> list[dict]:
+    rows = conn.execute(
+        "SELECT f.id, f.rel_path, f.kind, f.size, m.width, m.height, m.capture_time, "
+        "       h.phash, h.dhash, h.sharpness, s.orientation "
+        "FROM group_members gm JOIN files f ON f.id = gm.file_id "
+        "LEFT JOIN meta m ON m.file_id = f.id LEFT JOIN hashes h ON h.file_id = f.id "
+        "LEFT JOIN settings s ON s.file_id = f.id "
+        "WHERE gm.group_id = ? AND f.kind IN ('image','raw')", (gid,),
+    ).fetchall()
+    return [{
+        "id": r["id"], "rel_path": r["rel_path"], "kind": r["kind"], "size": r["size"] or 0,
+        "res": (r["width"] or 0) * (r["height"] or 0),
+        "t": neardup._epoch(r["capture_time"]),
+        "phash": int(r["phash"], 16) if r["phash"] else None,
+        "dhash": int(r["dhash"], 16) if r["dhash"] else None,
+        "sharp": r["sharpness"] or 0.0, "orientation": r["orientation"],
+    } for r in rows]
+
+
+def _shots(members: list[dict]) -> list[dict]:
+    by_key: dict = {}
+    for m in members:
+        by_key.setdefault(_shot_key(m["rel_path"]), []).append(m)
+    shots = []
+    for files in by_key.values():
+        # Judge the shot by its camera JPEG when there is one (full resolution,
+        # already upright), otherwise by the RAW's embedded preview.
+        rep = min(files, key=lambda m: (m["kind"] == "raw", m["rel_path"]))
+        shots.append({
+            "files": files, "rep": rep, "t": rep["t"],
+            "phash": rep["phash"], "dhash": rep["dhash"],
+            "res": max(m["res"] for m in files), "sharp": rep["sharp"],
+        })
+    shots.sort(key=lambda s: (s["t"] is None, s["t"] or 0, s["rep"]["rel_path"]))
+    return shots
+
+
+def _resembles(anchor: dict, shot: dict) -> bool:
+    if anchor["phash"] is None or shot["phash"] is None:
+        return False
+    pd = hamming(anchor["phash"], shot["phash"])
+    dd = hamming(anchor["dhash"], shot["dhash"])
+    if min(pd, dd) <= neardup.T_TIGHT and max(pd, dd) <= neardup.T_CAP:
+        return True
+    close_in_time = (anchor["t"] is not None and shot["t"] is not None
+                     and abs(anchor["t"] - shot["t"]) <= 3 * neardup.BURST_WINDOW)
+    return pd <= neardup.T_LOOSE and close_in_time
+
+
+def _split(shots: list[dict]) -> list[list[dict]]:
+    clusters: list[list[dict]] = []
+    for s in shots:
+        for c in clusters:
+            if _resembles(c[0], s):
+                c.append(s)
+                break
+        else:
+            clusters.append([s])
+    return clusters
+
+
+def _quality(conn, root, scorer: FaceScorer, m: dict) -> dict:
+    row = conn.execute("SELECT * FROM quality WHERE file_id=?", (m["id"],)).fetchone()
+    if row is not None:
+        return {"faces": row["faces"] or 0, "eyes_closed": row["eyes_closed"] or 0,
+                "eyes_unknown": row["eyes_unknown"] or 0, "face_sharp": row["face_sharp"]}
+    img = imaging.load_upright(root, m["id"], m["rel_path"], m["kind"], m["orientation"],
+                               ANALYSIS_EDGE)
+    q = scorer.score(img) if img is not None else {
+        "faces": 0, "eyes_closed": 0, "eyes_unknown": 0, "face_sharp": None, "detail": []}
+    conn.execute(
+        "INSERT OR REPLACE INTO quality (file_id, faces, eyes_closed, eyes_unknown, "
+        "face_sharp, detail) VALUES (?,?,?,?,?,?)",
+        (m["id"], q["faces"], q["eyes_closed"], q["eyes_unknown"], q["face_sharp"],
+         json.dumps(q["detail"])),
+    )
+    return q
+
+
+def _choose(cluster: list[dict]) -> tuple[dict, str]:
+    """Return (winning shot, human-readable reason)."""
+    max_faces = max(s["q"]["faces"] for s in cluster)
+
+    def key(s):
+        q = s["q"]
+        penalty = (q["eyes_closed"] + _MISSING_FACE_PENALTY * (max_faces - q["faces"])
+                   + _UNKNOWN_EYES_PENALTY * q["eyes_unknown"])
+        sharp = (q["face_sharp"] or 0.0) if max_faces else s["sharp"]
+        return (penalty, -sharp, -s["res"], _keeper_sort_key(s["rep"]["rel_path"]))
+
+    ranked = sorted(cluster, key=key)
+    best = ranked[0]
+    q = best["q"]
+    name = PurePosixPath(best["rep"]["rel_path"]).stem
+    if max_faces == 0:
+        why = "no faces found, sharpest frame"
+    else:
+        open_n = q["faces"] - q["eyes_closed"] - q["eyes_unknown"]
+        why = f"eyes open on {open_n} of {q['faces']} faces"
+        if q["eyes_unknown"]:
+            why += f", {q['eyes_unknown']} unreadable"
+        rivals = [s for s in ranked[1:] if key(s)[0] == key(best)[0]]
+        if rivals:
+            why += ", sharpest faces among the tied frames"
+        worse = sum(1 for s in ranked[1:] if s["q"]["eyes_closed"] > q["eyes_closed"])
+        if worse:
+            why += f"; {worse} other frame{'s' if worse != 1 else ''} had more closed eyes"
+    return best, f"best of {len(cluster)} shots: {name} ({why})"
+
+
+def _winner_roles(shot: dict) -> dict[int, str]:
+    files = shot["files"]
+    raws = [m for m in files if m["kind"] == "raw"]
+    others = [m for m in files if m["kind"] != "raw"]
+    policy = neardup.RAW_JPEG_POLICY
+    if raws and others and policy in ("keep_raw", "keep_jpeg"):
+        keep = raws if policy == "keep_raw" else others
+        keep_ids = {m["id"] for m in keep}
+        return {m["id"]: ("keeper" if m["id"] in keep_ids else "move") for m in files}
+    return {m["id"]: "keeper" for m in files}
+
+
+def _emit(conn, kind: str, reason: str, roles: dict[int, str], scores: dict[int, float]):
+    gid = conn.execute("INSERT INTO groups (kind, reason) VALUES (?, ?)", (kind, reason)).lastrowid
+    for fid, role in roles.items():
+        conn.execute(
+            "INSERT INTO group_members (group_id, file_id, role, score) VALUES (?,?,?,?)",
+            (gid, fid, role, scores.get(fid)),
+        )
+
+
+def run(conn, root, progress=None) -> dict:
+    """Resolve every group that still has 'undecided' members. Returns counts."""
+    gids = [r["group_id"] for r in conn.execute(
+        "SELECT DISTINCT group_id FROM group_members WHERE role='undecided' ORDER BY group_id")]
+    stats = {"groups_in": len(gids), "groups_out": 0, "kept": 0, "moves": 0,
+             "split_off": 0, "shots_scored": 0}
+    if not gids:
+        return stats
+
+    scorer = FaceScorer()
+    try:
+        for n, gid in enumerate(gids, 1):
+            members = _load_group(conn, gid)
+            clusters = _split(_shots(members))
+            conn.execute("DELETE FROM groups WHERE id=?", (gid,))
+            for cluster in clusters:
+                if len(cluster) == 1:
+                    files = cluster[0]["files"]
+                    if len(files) > 1:  # a lone RAW+JPEG pair
+                        roles = _winner_roles(cluster[0])
+                        if all(r == "keeper" for r in roles.values()):
+                            roles = {fid: "keep_both" for fid in roles}
+                        _emit(conn, "raw_jpeg", "RAW + JPEG of the same shot", roles, {})
+                    else:
+                        stats["split_off"] += 1
+                    continue
+                for s in cluster:
+                    s["q"] = _quality(conn, root, scorer, s["rep"])
+                    stats["shots_scored"] += 1
+                best, reason = _choose(cluster)
+                roles: dict[int, str] = {}
+                scores: dict[int, float] = {}
+                for s in cluster:
+                    if s is best:
+                        roles.update(_winner_roles(s))
+                    else:
+                        roles.update({m["id"]: "move" for m in s["files"]})
+                    for m in s["files"]:
+                        scores[m["id"]] = s["q"]["face_sharp"] or s["sharp"]
+                _emit(conn, "near", reason, roles, scores)
+                stats["groups_out"] += 1
+                stats["kept"] += sum(1 for r in roles.values() if r == "keeper")
+                stats["moves"] += sum(1 for r in roles.values() if r == "move")
+            conn.commit()
+            if progress:
+                progress(n, len(gids))
+    finally:
+        scorer.close()
+    stats["live_clips"] = neardup.attach_companions(conn)
+    return stats
