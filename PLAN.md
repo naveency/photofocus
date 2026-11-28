@@ -26,6 +26,9 @@ that deterministic scoring cannot resolve.
    the folder's `.photofocus/`; the app keeps no list of folders, no cache and
    no other record of a folder once it is closed, and reads everything back
    from the folder when it is opened again. New features must keep to this.
+   **The app is the interface** (decided 2026-11-28): everything is used from
+   the desktop app, and the command line stays out of sight. A feature is not
+   done until it is in the app; helper programs are fetched and run by it.
 
 1. **RAW can't be opened by Pillow.** Extract the embedded JPEG preview with
    `exiftool -b -JpgFromRaw` / `-PreviewImage` for perceptual hashing and AI
@@ -121,16 +124,63 @@ its per-photo hand work. Items 1-6 are that plan, in order (noted 2026-11-28).
 Improvements to tackle one by one (agreed 2026-11-28), in this order:
 
 - [x] **A. Commit and push.** Done 2026-11-28.
-- [ ] **B. Run it on a real shoot.** Only synthetic images have been through the
-      tool. Real CR3 files, real faces (eyes-open picking) and the blur
-      thresholds are all unverified. Test CR3 files are being copied over.
+- [x] **B. Run it on a real shoot.** Done 2026-11-28 on 159 CR3 (EOS R and
+      EOS R6 Mark III) and 3 videos. Scan 157 s, no failures; grouping, eyes-open
+      picking and culling checked by eye and correct. Writing all 159 corrected
+      copies took 331 s (about 2 s each). Two findings, both for item E:
+      - *EOS R6 Mark III files come out wrong.* The decoder (LibRaw 0.22.2 via
+        rawpy) reports black levels of [0, 37, 110, 76] where the sensor's real
+        level is about 2048, so these files are developed hazy with a purple /
+        green cast, worst at high ISO. EOS R files decode correctly (2048).
+      - *Even correctly decoded files are rendered poorly:* low contrast, lifted
+        blacks, dull colour, and skin pulled cold by the automatic white balance.
+      Also: the "blurry" label fits low-detail shots badly; and `scan` on its own
+      leaves groups undecided until `pick` runs (command line only).
 - [ ] **C. Tests in the repo.** The end-to-end tests (pipeline through the API,
       cull / organise / across folders, non-ASCII names) live in a temp folder;
       move them into the repo as a test suite.
 - [ ] **D. Import from card.** Copy a card into a new folder and verify every
       file by checksum, so the copy is known complete before the card is
       formatted.
-- [ ] **E. RAW quality.** Item 1 above.
+- [ ] **E. RAW quality.** Item 1 above. Decided 2026-11-28: photofocus keeps
+      the full editing features, even though a shoot may sometimes stop at
+      organising.
+      - [x] *Camera's JPEG as the default source* (done 2026-11-28). Every RAW
+        holds a full-size JPEG made by the camera (about quality 82); `fix` now
+        uses it unless told `--raw develop`. Fixes the EOS R6 Mark III output.
+        On the real shoot: 159 photos in 196 s, 71 needed no correction and got
+        the camera's JPEG untouched.
+      - [ ] *A RAW engine for photos that need more* (large exposure or white
+        balance changes, highlight recovery, high ISO). Canon's own converter
+        has no command line, and its developer kit cannot be shipped inside
+        another tool. RawTherapee 5.13 compared on six files on 2026-11-28
+        (three per camera, ISO 2500 to 12800, bundled "Auto-Matched Curve"
+        profiles, about 6 s a photo):
+        - It decodes the EOS R6 Mark III correctly: no haze, no colour cast.
+        - Tone and colour land close to the camera's JPEG; skin a little warmer.
+        - At ISO 2500 it shows more fine detail than the camera's JPEG.
+        - At ISO 4000 and above the bundled high-ISO profile smooths faces
+          more than the camera does. Its noise reduction needs tuning per ISO
+          before it beats the camera there.
+        So: usable as the engine, not as the default. Canon's converter cannot
+        be automated; darktable was not tried, since RawTherapee does the job.
+        Done 2026-11-28: `fix --raw engine` (`photofocus/rawengine.py`), with
+        white balance and exposure passed into the conversion, lens correction
+        on, and noise reduction set from the ISO (lighter than the bundled
+        profile; at ISO 8000 to 12800 it keeps more detail and more grain than
+        the camera's JPEG). Checked on four photos.
+        Still to do: preview from the engine in the app (today the preview is
+        the camera's JPEG); run the whole shoot through it and judge the noise
+        settings on more photos.
+      - [x] *Choose the source in the app* (done 2026-11-28). A dropdown on the
+        "Write corrected copies" step, per folder, stored in the folder's index
+        (`options` table). Per photo, or automatic for large corrections, is
+        still open.
+      - [ ] *Install RawTherapee from the app.* Today it has to be installed by
+        hand; the app should offer to fetch it (checksum-verified) when the
+        develop option is chosen and it is missing.
+      - [ ] *Speed.* Two exiftool calls per photo make the camera route slower
+        than it needs to be (about 1.2 s a photo).
 - [ ] **F. iPhone HDR.** Corrected copies of HEIC photos are written as JPEG,
       which probably drops the HDR gain map (unverified). If so: copy untouched
       HEICs as they are, or write HEIC back out.

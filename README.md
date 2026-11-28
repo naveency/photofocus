@@ -126,7 +126,7 @@ The same engine without the window (`./photofocus.sh` on macOS and Linux):
 | `report` | Write `report.html` and `manifest.json`. The report shows every group as thumbnails with the keeper marked; click a photo for a large viewer (arrow keys step through photos and groups, click to zoom). It displays JPEG copies, so HEIC and RAW photos are viewable in any browser. Next to every kept photo it shows a white-balance-corrected preview (purple border) of what `fix` would write, so you can judge the correction before running it; `--strength 0-1` sets the preview strength, `--no-wb` leaves the previews out. |
 | `apply` | Move non-keepers to `_dupes/`. Dry run unless `--confirm`. |
 | `undo` | Reverse the last `apply`. |
-| `fix` | Fill `_fixed/` with everything worth uploading: a colour-corrected copy of every kept photo (named `IMG_1234_wb.jpg`), an unchanged copy of photos that needed nothing, and the kept videos. `--strength 0-1` sets how far auto-white-balance photos are corrected (default 0.6); `--force` redoes photos already fixed. |
+| `fix` | Fill `_fixed/` with everything worth uploading: a colour-corrected copy of every kept photo (named `IMG_1234_wb.jpg`), an unchanged copy of photos that needed nothing, and the kept videos. `--strength 0-1` sets how far auto-white-balance photos are corrected (default 0.6); `--force` redoes photos already fixed; `--raw camera|engine|develop` chooses where a RAW's picture comes from (see below). |
 | `organise` | Move kept photos and videos into dated folders: `--layout year`, `year/month` (default) or `year/month/day`; `--rename` also puts the date and time in front of each name. A RAW, its JPEG and a Live Photo clip move together; files with no capture date, and files set aside as duplicates, stay put. Dry run unless `--confirm`; `--undo` puts the last run back. Copies already in `_fixed/` keep their old layout until `fix --force`. |
 | `clean` | Show what the tool left in the folder and remove chosen parts (see below). Dry run unless `--confirm`. |
 | `doctor` | Verify the runtime environment. |
@@ -154,20 +154,38 @@ Always look at the report before `apply`.
 
 ## How white balance is fixed
 
-- **RAW** is developed from the sensor data, so a wrong camera setting costs
-  nothing. If the camera was on auto white balance its choice is refined; if it
-  was on a preset or manual temperature, the setting is ignored and the light is
-  re-estimated. Brightness is matched to the camera's own rendering, with any
-  exposure compensation undone.
+- **RAW** files carry a full-size JPEG made by the camera, even when the camera
+  is set to RAW only. By default that JPEG is the picture: it has the camera's
+  colour, noise reduction and lens correction, and it is corrected like any
+  other JPEG. A photo that needs no correction gets the camera's JPEG exactly as
+  it is (`IMG_1234.jpg`), not compressed a second time.
+- With `fix --raw engine` (or `PHOTOFOCUS_RAW_SOURCE=engine`) a RAW is converted
+  by [RawTherapee](https://www.rawtherapee.com/), a separate free program, if
+  it is installed (in the app's tools folder as `rawtherapee`, on `PATH`, or in
+  its usual place). White balance and exposure are applied to the sensor data,
+  so large corrections stay clean; clipped highlights are reconstructed; lens
+  distortion and vignetting are corrected; the tone curve is matched to the
+  camera's rendering; and noise reduction is set from the ISO. It takes about
+  6 seconds a photo. The colour editor in the app still previews from the
+  camera's JPEG, so the written result can differ slightly from the preview.
+  Without RawTherapee this falls back to the camera's JPEG.
+- With `fix --raw develop` (or `PHOTOFOCUS_RAW_SOURCE=develop`) a RAW is
+  converted from the sensor data instead, so a wrong camera setting costs
+  nothing: an auto white balance is refined, a preset or manual temperature is
+  ignored and the light re-estimated, and brightness is matched to the camera's
+  rendering. A RAW with no full-size JPEG inside is always developed. Changing
+  the setting rewrites the copies on the next `fix`.
 - **JPEG** has the white balance baked in. A moderate cast is corrected; a severe
   one is only improved (the correction is capped). Monochrome JPEGs are copied
   unchanged.
 - Photos taken within 90 seconds of each other are treated as one scene and share
   most of their correction, so a burst stays consistent.
-- When a shot exists as RAW and JPEG, only the RAW is developed.
+- When a shot exists as RAW and JPEG, only the RAW is used.
 
 Developed RAWs get no camera picture style, lens correction or noise reduction, so
-they look flatter than the camera's JPEG and noisier at high ISO. Automatic white
+they look flatter than the camera's JPEG and noisier at high ISO, and files from
+cameras the converter does not know yet (the EOS R6 Mark III, as of LibRaw 0.22)
+come out with wrong colour. Automatic white
 balance can also "correct" intentional coloured party lighting; lower `--strength`
 if results look washed out.
 
@@ -208,6 +226,8 @@ Environment variables, all optional:
 | Variable | Effect |
 |---|---|
 | `PHOTOFOCUS_RAW_JPEG_POLICY` | What happens to RAW+JPEG pairs: `keep_both` (default), `keep_raw`, `keep_jpeg`. |
+| `PHOTOFOCUS_RAW_SOURCE` | Where a RAW's picture comes from: `camera` (default, the full-size JPEG inside the RAW), `engine` (convert with RawTherapee) or `develop` (the plain built-in converter). |
+| `PHOTOFOCUS_RAWTHERAPEE` | Full path of `rawtherapee-cli`, when it is not found by itself. |
 | `PHOTOFOCUS_TOOLS` | Extra folders to search for exiftool and ffmpeg. |
 | `PHOTOFOCUS_MODELS` | Folder holding the face models, instead of `~/.cache/photofocus-models`. |
 | `PHOTOFOCUS_PYTHON` | The Python the app starts the engine with, instead of `.venv`. |

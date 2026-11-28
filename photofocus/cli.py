@@ -248,9 +248,12 @@ def cmd_fix(args: argparse.Namespace) -> int:
         print("Nothing indexed yet. Run `scan` first.")
         return 1
     settings.extract(conn, root, progress=_bar("settings"))
-    st = fix.run(conn, root, strength=args.strength, force=args.force, progress=_bar("fix"))
+    st = fix.run(conn, root, strength=args.strength, force=args.force, progress=_bar("fix"),
+                 raw_source=args.raw)
     conn.close()
-    print(f"{st['shots']} shots: {st['developed']} RAW developed, {st['corrected']} corrected, "
+    print(f"{st['shots']} shots: {st['camera']} from the camera's JPEG in the RAW, "
+          f"{st['engine']} RAW converted by RawTherapee, "
+          f"{st['developed']} RAW developed, {st['corrected']} corrected, "
           f"{st['copied']} copied unchanged, {st['skipped']} already done, {st['failed']} failed")
     if st["videos"]:
         print(f"{st['videos']} videos: {st['videos_copied']} copied, "
@@ -446,6 +449,11 @@ def build_parser() -> argparse.ArgumentParser:
     fix_p.add_argument("--strength", type=float, default=0.6,
                        help="how far to correct photos taken on auto white balance, 0-1 (default 0.6)")
     fix_p.add_argument("--force", action="store_true", help="redo photos already fixed")
+    fix_p.add_argument("--raw", choices=("camera", "engine", "develop"), default=None,
+                       help="where a RAW's picture comes from: 'camera' uses the full-size JPEG the "
+                            "camera stored inside the RAW (default), 'engine' converts the sensor data "
+                            "with RawTherapee if it is installed, 'develop' uses the plain built-in "
+                            "converter")
     fix_p.set_defaults(func=cmd_fix)
     apply_p = with_root(sub.add_parser("apply", help="move non-keepers into <root>/_dupes/ (dry run by default)"))
     apply_p.add_argument("--confirm", action="store_true", help="actually move the files")

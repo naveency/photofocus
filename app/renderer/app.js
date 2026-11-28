@@ -333,6 +333,7 @@ function viewOverview(view) {
     step(5, 'Write corrected copies',
       'Colour-corrected copies of every kept photo, plus the kept videos, go to _fixed: the set to upload. ' +
       (s.adjusted ? `${plural(s.adjusted, 'photo')} adjusted by hand.` : 'Adjust individual photos under Colour.'),
+      count('raw') ? rawChoice(s.raw) : null,
       h('button', { class: 'btn', onclick: () => setTab('colour') }, 'Adjust colour'),
       h('button', { class: 'btn primary', onclick: () => startJob('fix') }, 'Write copies')));
 
@@ -351,6 +352,32 @@ function viewOverview(view) {
       h('td', { class: 'muted' }, c.values.slice(0, 8).map((v) => `${v.value} (${v.count})`).join(', '))))));
     view.append(card);
   }
+}
+
+// How this folder's RAW files become pictures. The choice is kept in the folder.
+function rawChoice(raw) {
+  const options = [
+    ['camera', 'RAW: camera\'s own picture', 'The full-size JPEG the camera stores inside every RAW. Fast, with the camera\'s colour and noise reduction.'],
+    ['engine', 'RAW: develop from sensor data', raw.engine
+      ? 'Converted by RawTherapee: best for big exposure or colour corrections and blown highlights. About 6 seconds a photo.'
+      : 'Needs RawTherapee, which is not installed on this computer.'],
+  ];
+  if (raw.source === 'develop') options.push(['develop', 'RAW: plain built-in converter', 'Basic conversion, kept for cameras with no picture inside the RAW.']);
+  const current = options.find((o) => o[0] === raw.source) || options[0];
+  return h('select', {
+    title: current[2],
+    onchange: async (e) => {
+      try {
+        S.summary.raw = (await api('/api/option', { root: S.root, key: 'raw_source', value: e.target.value })).raw;
+        S.photos = null;   // previews depend on the choice
+        S.stamp = Date.now();
+        toast('Copies already written will be redone the next time you write copies.');
+      } catch (err) { toast(err.message); }
+      render();
+    },
+  }, options.map(([value, label, title]) => h('option', {
+    value, title, selected: value === raw.source, disabled: value === 'engine' && !raw.engine,
+  }, label)));
 }
 
 function organiseStep(step, s) {

@@ -142,6 +142,31 @@ def api_library_remove(q, body):
     return api_library(q, body)
 
 
+def _raw_choice(conn) -> dict:
+    """How this folder's RAW files are turned into pictures, and whether the
+    RawTherapee converter is there to be chosen."""
+    from photofocus import fix, rawengine
+
+    return {"source": fix.chosen_source(conn), "engine": rawengine.find() is not None}
+
+
+def api_option(q, body):
+    """Set a choice for this folder. Only the RAW source exists so far."""
+    from photofocus import db, fix
+
+    root = _root(body.get("root"))
+    key, value = str(body.get("key")), str(body.get("value"))
+    if key != "raw_source" or value not in fix.RAW_SOURCES:
+        raise ApiError(400, "unknown option")
+    conn = _connect(root)
+    try:
+        db.set_option(conn, key, value)
+        fix.forget(root)
+        return {"raw": _raw_choice(conn)}
+    finally:
+        conn.close()
+
+
 def api_summary(q, body):
     from photofocus import apply, clean, organise, report
 
@@ -167,6 +192,7 @@ def api_summary(q, body):
             "organise_undoable": organise.undoable(conn),
             "picks_by_hand": conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0],
             "adjusted": conn.execute("SELECT COUNT(*) FROM adjust").fetchone()[0],
+            "raw": _raw_choice(conn),
         }
     finally:
         conn.close()
@@ -332,6 +358,7 @@ GET = {"/api/status": api_status, "/api/library": api_library, "/api/summary": a
        "/api/organise/plan": api_organise_plan, "/api/across": api_across}
 POST = {"/api/library/add": api_library_add, "/api/library/remove": api_library_remove,
         "/api/role": api_role, "/api/adjust": api_adjust, "/api/job": api_job_start,
+        "/api/option": api_option,
         "/api/job/cancel": api_job_cancel, "/api/across/resolve": api_across_resolve}
 
 

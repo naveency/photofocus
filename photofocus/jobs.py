@@ -160,8 +160,11 @@ def _fix(job: Job, conn, root: Path, opts: dict) -> dict:
 
     settings.extract(conn, root, progress=job.begin("Reading camera settings"))
     st = fix.run(conn, root, strength=float(opts.get("strength", fix.AWB_STRENGTH)),
-                 force=bool(opts.get("force")), progress=job.begin("Writing corrected copies"))
-    job.say(f"{st['shots']} photos: {st['developed']} RAW developed, {st['corrected']} corrected, "
+                 force=bool(opts.get("force")), progress=job.begin("Writing corrected copies"),
+                 raw_source=opts.get("raw_source"))
+    job.say(f"{st['shots']} photos: {st['camera']} from the camera's JPEG in the RAW, "
+            f"{st['engine']} RAW converted by RawTherapee, "
+            f"{st['developed']} RAW developed, {st['corrected']} corrected, "
             f"{st['copied']} copied unchanged, {st['skipped']} already done, {st['failed']} failed")
     if st["videos"]:
         job.say(f"{st['videos']} videos: {st['videos_copied']} copied, "

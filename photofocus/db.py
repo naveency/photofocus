@@ -136,7 +136,24 @@ CREATE TABLE IF NOT EXISTS adjust (
     file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
     params  TEXT NOT NULL              -- JSON
 );
+
+-- Choices made in the app for this folder (e.g. how its RAW files are
+-- converted). Kept here, with the folder, and nowhere else.
+CREATE TABLE IF NOT EXISTS options (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
 """
+
+
+def get_option(conn, key: str, default: str | None = None) -> str | None:
+    row = conn.execute("SELECT value FROM options WHERE key=?", (key,)).fetchone()
+    return row[0] if row and row[0] is not None else default
+
+
+def set_option(conn, key: str, value: str | None) -> None:
+    conn.execute("INSERT OR REPLACE INTO options (key, value) VALUES (?, ?)", (key, value))
+    conn.commit()
 
 
 def adopt_legacy(root: Path) -> None:
