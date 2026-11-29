@@ -9,6 +9,8 @@ written to _fixed/.
   exposure    in stops, -2 .. +2 (brightening rolls highlights off, never clips)
   contrast    -1 .. +1
   saturation  -1 (black and white) .. +1 (twice as colourful)
+  angle       degrees to turn the picture clockwise to level it, -10 .. +10;
+              the corners left empty by the turn are trimmed away (level.py)
 """
 
 from __future__ import annotations
@@ -19,9 +21,10 @@ import numpy as np
 from PIL import Image, ImageEnhance
 
 DEFAULT = {"amount": 1.0, "temp": 0.0, "tint": 0.0,
-           "exposure": 0.0, "contrast": 0.0, "saturation": 0.0}
+           "exposure": 0.0, "contrast": 0.0, "saturation": 0.0, "angle": 0.0}
 RANGES = {"amount": (0.0, 2.0), "temp": (-1.0, 1.0), "tint": (-1.0, 1.0),
-          "exposure": (-2.0, 2.0), "contrast": (-1.0, 1.0), "saturation": (-1.0, 1.0)}
+          "exposure": (-2.0, 2.0), "contrast": (-1.0, 1.0), "saturation": (-1.0, 1.0),
+          "angle": (-10.0, 10.0)}
 TEMP_SCALE = 0.30   # log gain at full warmth: red x1.35, blue /1.35
 TINT_SCALE = 0.20
 
@@ -42,13 +45,16 @@ def is_default(adj: dict) -> bool:
 
 
 def tone_neutral(adj: dict) -> bool:
-    return all(abs(adj[k]) < 1e-6 for k in ("exposure", "contrast", "saturation"))
+    """True when the picture itself needs no change beyond white balance: no
+    tone change and no leveling. (A photo that is neutral here and needs no
+    white balance either is copied as it is, without being saved again.)"""
+    return all(abs(adj.get(k, 0.0)) < 1e-6 for k in ("exposure", "contrast", "saturation", "angle"))
 
 
 def sig(adj: dict) -> str:
     """Canonical text form, '' when nothing is adjusted. Stored with each fixed
     file so a later change to the adjustment is noticed."""
-    changed = {k: adj[k] for k in sorted(DEFAULT) if abs(adj[k] - DEFAULT[k]) >= 1e-6}
+    changed = {k: adj[k] for k in sorted(DEFAULT) if abs(adj.get(k, DEFAULT[k]) - DEFAULT[k]) >= 1e-6}
     return json.dumps(changed, sort_keys=True) if changed else ""
 
 
@@ -68,16 +74,21 @@ def load(conn) -> dict[int, dict]:
     return out
 
 
-def save(conn, file_ids: list[int], raw: dict | None) -> dict:
+def save(conn, file_ids: list[int], raw: dict | None, keep_angle: bool = False) -> dict:
     """Store one adjustment for the given photos (removing the row when it is
-    back to the defaults). Returns the normalised adjustment."""
+    back to the defaults). Returns the normalised adjustment.
+
+    With `keep_angle` each photo keeps its own leveling: colour and tone are
+    shared by the photos of a scene, but how far each one leans is its own."""
     adj = normalise(raw)
+    own = load(conn) if keep_angle else {}
     for fid in file_ids:
-        if is_default(adj):
+        mine = dict(adj, angle=own.get(fid, DEFAULT)["angle"]) if keep_angle else adj
+        if is_default(mine):
             conn.execute("DELETE FROM adjust WHERE file_id=?", (fid,))
         else:
             conn.execute("INSERT OR REPLACE INTO adjust (file_id, params) VALUES (?,?)",
-                         (fid, json.dumps(adj)))
+                         (fid, json.dumps(mine)))
     conn.commit()
     return adj
 
@@ -103,9 +114,13 @@ def _tone_lut(adj: dict) -> list[int] | None:
 
 
 def apply_tone(im: Image.Image, adj: dict | None) -> Image.Image:
-    """Exposure, contrast and saturation on an RGB image."""
+    """Exposure, contrast, saturation and leveling on an RGB image."""
     if not adj or tone_neutral(adj):
         return im
+    if abs(adj.get("angle", 0.0)) >= 1e-6:
+        from photofocus import level
+
+        im = level.straighten(im, adj["angle"])
     lut = _tone_lut(adj)
     if lut is not None:
         im = im.point(lut * 3)

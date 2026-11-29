@@ -1281,6 +1281,7 @@ const SLIDERS = [
   ['exposure', 'Exposure', 0.05, (v) => `${v > 0 ? '+' : ''}${v.toFixed(2)} EV`],
   ['contrast', 'Contrast', 0.02, (v) => signed(v * 100)],
   ['saturation', 'Saturation', 0.02, (v) => signed(v * 100)],
+  ['angle', 'Level (turn the picture)', 0.1, (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}°`],
 ];
 const signed = (v) => `${v > 0 ? '+' : ''}${Math.round(v)}`;
 const adjKey = (adj) => JSON.stringify(adj || {});
@@ -1385,6 +1386,25 @@ function viewEditor(view) {
     input.addEventListener('dblclick', () => { adj[key] = defaults[key]; input.value = adj[key]; sync(); changed(); });
     row.append(h('label', {}, h('span', {}, label), val), input);
     row._reset = () => { adj[key] = defaults[key]; input.value = adj[key]; sync(); };
+    if (key === 'angle') {
+      // A grid over the picture while this row is in use, to line things up against,
+      // and a suggestion worked out from the straight lines in the photo.
+      const grid = (on) => stage.classList.toggle('grid', on);
+      row.addEventListener('pointerenter', () => grid(true));
+      row.addEventListener('pointerleave', () => grid(false));
+      const suggest = h('button', { class: 'btn small', title: 'Work out an angle from the straight lines in the photo' }, 'Suggest');
+      suggest.onclick = async () => {
+        suggest.disabled = true; suggest.textContent = 'Looking…';
+        try {
+          const r = await api(`/api/level?${query({ root: S.root, id: p.file_id })}`);
+          if (r.angle === null) toast('Nothing clear enough in this photo to level by. Use the slider and the grid.');
+          else { adj.angle = r.angle; input.value = r.angle; sync(); changed(); grid(true); }
+        } catch (e) { toast(e.message); }
+        suggest.disabled = false; suggest.textContent = 'Suggest';
+      };
+      row.append(h('div', { class: 'level-row' }, suggest,
+        h('span', { class: 'muted small-text' }, 'Turning trims the edges a little.')));
+    }
     sync();
     return row;
   });
@@ -1423,7 +1443,22 @@ function viewEditor(view) {
         h('button', { class: 'btn', onclick: () => { rows.forEach((r) => r._reset()); changed(); } }, 'Reset')),
       sceneMates.length > 1 ? h('button', {
         class: 'btn', title: 'Photos taken within 90 seconds of each other are one scene',
-        onclick: () => { clearTimeout(saveTimer); save(sceneMates.map((x) => x.file_id)).then(() => toast(`Applied to ${sceneMates.length} photos of this scene.`)); },
+        onclick: () => {
+          // Colour and tone go to the whole scene; each photo keeps its own leveling.
+          clearTimeout(saveTimer);
+          const others = sceneMates.filter((x) => x.file_id !== p.file_id);
+          save([p.file_id])
+            .then(() => api('/api/adjust', { root: S.root, file_ids: others.map((x) => x.file_id), adj, keep_angle: true }))
+            .then(() => {
+              for (const x of others) {
+                const mine = { ...adj, angle: (x.adj && x.adj.angle) || 0 };
+                const same = Object.keys(defaults).every((k) => Math.abs(mine[k] - defaults[k]) < 1e-6);
+                x.adj = same ? null : mine; x.fixed_stale = !!x.fixed;
+              }
+              toast(`Applied to ${sceneMates.length} photos of this scene. Each keeps its own leveling.`);
+            })
+            .catch((e) => toast(e.message));
+        },
       }, `Apply to all ${sceneMates.length} photos of this scene`) : null,
       h('div', { class: 'muted small-text' },
         'Changes are saved as you go and only affect the copy written to _fixed. The original file is never changed. ' +

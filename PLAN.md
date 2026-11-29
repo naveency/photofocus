@@ -246,6 +246,11 @@ Not part of 1-6, still to do:
       left to those editors.
 - [ ] **Near-duplicates across folders.** Across folders only byte-identical
       files are found today; a resized or re-saved copy is not.
+- [x] **Leveling.** Done 2026-11-28: a Level slider in the colour editor turns
+      the copy up to 10 degrees either way and trims the corners (`level.py`,
+      `angle` in `adjust.py`), with a grid and a "Suggest" button that reads
+      the angle off the long straight lines when they agree. Per photo and on
+      request only; no automatic leveling of a whole folder.
 - [x] **Upload.** Done 2026-11-28 as a feature of its own (Upload tab):
       destinations belong to the app (`destinations.py`, secrets through
       `vault.py`), what was sent is recorded per folder (`uploads` table).

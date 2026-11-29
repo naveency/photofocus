@@ -136,7 +136,7 @@ folder, open that folder, do the work there. Three rules hold throughout:
 |---|---|
 | Overview | Scan, see the counts and unusual camera settings, move the set-aside photos to `_dupes` and `_rejected` (and undo it), organise the kept photos into dated folders (and undo it), write the corrected copies. |
 | Review | Every group as thumbnails. **Keep this** / **Set aside** changes a pick, **Keep all** says "these are not duplicates", **Back to automatic** forgets your changes in a group. Click a photo for the large viewer: arrows step through photos and groups, `K` keeps, `X` sets aside. |
-| Colour | Every kept photo as its corrected copy will look. Click one to adjust it with a live preview: how much of the automatic white balance to use, warmth, tint, exposure, contrast and saturation. An adjustment can be applied to the photo's whole scene. |
+| Colour | Every kept photo as its corrected copy will look. Click one to adjust it with a live preview: how much of the automatic white balance to use, warmth, tint, exposure, contrast and saturation. An adjustment can be applied to the photo's whole scene. The **Level** slider turns a tilted photo up to 10° either way and trims the corners; **Suggest** proposes the angle from the straight lines in the picture. |
 | Upload | Send the finished set (`_fixed`) or the kept originals to a destination: another folder or drive, an S3 bucket (Amazon or compatible), or Google Photos. Destinations are set up once for the app; only new or changed files are sent each time. |
 | Clean up | What the app has put in the folder, with buttons to remove the cache, the index, or (permanently) the duplicates. |
 

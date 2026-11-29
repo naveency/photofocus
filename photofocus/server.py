@@ -537,9 +537,37 @@ def api_adjust(q, body):
     ids = [int(i) for i in body.get("file_ids") or []]
     conn = _connect(root)
     try:
-        return {"adj": adjust.save(conn, ids, body.get("adj"))}
+        return {"adj": adjust.save(conn, ids, body.get("adj"), keep_angle=bool(body.get("keep_angle")))}
     finally:
         conn.close()
+
+
+def api_level(q, body):
+    """A suggested leveling angle for one kept photo, or null when the picture
+    has nothing clear enough to level by. Nothing is stored: the app puts the
+    angle into the photo's adjustment if the user accepts it."""
+    from photofocus import imaging, level
+    from photofocus.db import DB_DIRNAME
+    from PIL import Image
+
+    root = _root(q.get("root"))
+    conn = _connect(root)
+    try:
+        row = conn.execute(
+            "SELECT f.id, f.rel_path, f.kind, s.orientation FROM files f "
+            "LEFT JOIN settings s ON s.file_id=f.id WHERE f.id=?", (int(q.get("id") or 0),)).fetchone()
+    finally:
+        conn.close()
+    if row is None or row["kind"] == "video":
+        raise ApiError(404, "no such photo")
+    with _render_slots:
+        rel = imaging.thumb_rel(root, row["id"], row["rel_path"], row["kind"], row["orientation"],
+                                edge=2048, folder="view")
+        if rel is None:
+            raise ApiError(404, "the photo could not be read")
+        with Image.open(root / DB_DIRNAME / rel) as im:
+            angle = level.suggest(im)
+    return {"angle": angle}
 
 
 def api_organise_plan(q, body):
@@ -617,7 +645,7 @@ def api_job_cancel(q, body):
     return job.view()
 
 
-GET = {"/api/destinations": api_destinations, "/api/aside": api_aside, "/api/info": api_info, "/api/all": api_all, "/api/import/plan": api_import_plan, "/api/status": api_status, "/api/library": api_library, "/api/summary": api_summary,
+GET = {"/api/level": api_level, "/api/destinations": api_destinations, "/api/aside": api_aside, "/api/info": api_info, "/api/all": api_all, "/api/import/plan": api_import_plan, "/api/status": api_status, "/api/library": api_library, "/api/summary": api_summary,
        "/api/groups": api_groups, "/api/photos": api_photos, "/api/job": api_job,
        "/api/organise/plan": api_organise_plan, "/api/across": api_across}
 POST = {"/api/destinations/save": api_destination_save, "/api/destinations/remove": api_destination_remove,
