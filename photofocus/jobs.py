@@ -236,7 +236,31 @@ def _clean(job: Job, conn, root: Path, opts: dict) -> dict:
     return {"freed": freed, "parts": parts}
 
 
-ACTIONS = {"import": _import, "scan": _scan, "repick": _repick, "apply": _apply, "undo": _undo, "restore": _restore,
+class Problem(Exception):
+    """A job could not finish for a reason the user can act on."""
+
+
+def _reset(job: Job, conn, root: Path, opts: dict) -> dict:
+    """Put every moved file back, then remove what the tool made (see reset.py)."""
+    from photofocus import fix, reset
+
+    st = reset.put_back(conn, root, progress=job.begin("Putting files back"))
+    conn.close()
+    fix.forget(root)
+    if st["blocked"]:
+        shown = ", ".join(st["blocked"][:5]) + (" ..." if len(st["blocked"]) > 5 else "")
+        raise Problem(
+            f"{st['restored']} files were put back, but {len(st['blocked'])} could not be: another file "
+            f"is now in their old place ({shown}). Nothing was removed, so the record of where they "
+            "belong is kept. Move or rename the files that are in the way, then reset again.")
+    job.begin("Removing the copies and the index")
+    st.update(reset.remove_made(root))
+    job.say(f"Reset: every moved file is back in its place ({st['restored']} moves undone), {st['copies_removed']} copies in _fixed removed, "
+            "index removed" + (f"; {st['gone']} moved files were no longer there" if st["gone"] else ""))
+    return st
+
+
+ACTIONS = {"reset": _reset, "import": _import, "scan": _scan, "repick": _repick, "apply": _apply, "undo": _undo, "restore": _restore,
            "fix": _fix, "clean": _clean, "organise": _organise, "organise_undo": _organise_undo}
 
 _jobs: dict[str, Job] = {}
@@ -275,8 +299,12 @@ def start(root: Path, action: str, opts: dict | None = None) -> Job:
             job.state = "cancelled"
             job.say("Stopped. What was finished so far is kept.")
         except Exception as e:  # noqa: BLE001
-            job.state, job.error = "failed", f"{type(e).__name__}: {e}"
-            traceback.print_exc()
+            # A Problem is something to tell the user in its own words; anything
+            # else is a fault, shown with its kind and logged.
+            job.state = "failed"
+            job.error = str(e) if isinstance(e, Problem) else f"{type(e).__name__}: {e}"
+            if not isinstance(e, Problem):
+                traceback.print_exc()
         finally:
             try:
                 if conn is not None:

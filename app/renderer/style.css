@@ -146,6 +146,9 @@ tr:last-child td { border-bottom: 0; }
 td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* duplicates */
+.reset-text { white-space: normal; }
+.reset-text ul { margin: .4rem 0 .6rem 1.2rem; padding: 0; }
+.reset-text li { margin: .25rem 0; color: var(--text); }
 .chip-rows { margin-bottom: .2rem; }
 .chip-row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .55rem; }
 .chip-label { width: 11.5rem; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }

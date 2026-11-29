@@ -94,6 +94,9 @@ folder, open that folder, do the work there. Three rules hold throughout:
   folders by Organise), and each of those moves can be undone. The only way an
   original is ever deleted is the explicit "Delete permanently" of `_dupes/`
   or `_rejected/`.
+- **Reset this folder** (Clean up tab) puts everything back the way it was
+  before the tool worked on the folder: set-aside and organised files return to
+  their places, and the corrected copies and the index are removed.
 - Everything the tool produces or knows stays inside the folder: the index,
   your picks and adjustments and the undo history in `.photofocus/`, the
   corrected copies in `_fixed/`.

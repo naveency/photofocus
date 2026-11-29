@@ -273,6 +273,10 @@ Not part of 1-6, still to do:
       asked, beside the large viewer (key I) and under a photo in the boxes.
       Not yet in the colour editor.
 - [x] **Close a folder** from the sidebar.
+- [x] **Reset a folder.** Done 2026-11-28: Clean up > "Reset this folder" puts
+      every set-aside and organised file back (newest move first), then removes
+      `_fixed` and the index. A file whose old place is taken stays put and
+      nothing is removed. `photofocus/reset.py`.
 - [x] **Updates.** Done 2026-11-28: `node app/release.js <version>` sets the
       version, builds and publishes a GitHub release; the installed app checks
       it at start (electron-updater), offers a newer version in the sidebar and

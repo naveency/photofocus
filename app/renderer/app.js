@@ -1394,6 +1394,28 @@ function viewCleanup(view) {
   };
   const removeDupes = removeAside('dupes', 'the duplicates and weaker shots the scan picked');
   const removeRejected = removeAside('rejected', 'the photos you set aside yourself');
+  // Reset: everything back the way it was before the app touched the folder.
+  const r = S.summary.reset || { aside: has('dupes') || has('rejected') ? 1 : 0, organised: 0, fixed: has('fixed') ? 1 : 0 };
+  const canReset = has('index') || has('dupes') || has('rejected') || has('fixed');
+  const resetFolder = async () => {
+    if (busy()) { toast('Wait for the current job to finish, or stop it.'); return; }
+    const line = (text) => h('li', {}, text);
+    const body = h('div', { class: 'reset-text' },
+      h('p', {}, 'This puts the folder back the way it was before Photo Focus worked on it:'),
+      h('ul', {},
+        line(S.summary.reset
+          ? `${plural(r.aside, 'file')} in _dupes and _rejected ${r.aside === 1 ? 'goes' : 'go'} back to where ${r.aside === 1 ? 'it was' : 'they were'}.`
+          : 'Files in _dupes and _rejected go back to where they were.'),
+        r.organised ? line(`${plural(r.organised, 'file')} moved into dated folders ${r.organised === 1 ? 'goes' : 'go'} back, with ${r.organised === 1 ? 'its' : 'their'} old ${r.organised === 1 ? 'name' : 'names'}.`) : null,
+        line(S.summary.reset
+          ? `The ${plural(r.fixed, 'corrected copy', 'corrected copies')} in _fixed ${r.fixed === 1 ? 'is' : 'are'} deleted. They are copies the app made; your originals are not touched.`
+          : 'The corrected copies in _fixed are deleted. They are copies the app made; your originals are not touched.'),
+        line('The index is removed: your picks, colour adjustments and the scan results are forgotten.')),
+      h('p', {}, 'None of your own photos or videos is deleted or changed. If another file now sits where one of them has to go back to, ' +
+        'that file stays where it is, nothing is removed, and you are told which one.'),
+      h('p', {}, 'This cannot be undone: getting the same result again means scanning and choosing again.'));
+    if (await ask({ title: 'Reset this folder?', body, ok: 'Reset folder', danger: true })) startJob('reset');
+  };
   const removeIndex = async () => {
     if (await ask({
       title: 'Remove the index?',
@@ -1407,7 +1429,7 @@ function viewCleanup(view) {
   view.replaceChildren(
     h('div', { class: 'card' }, h('h2', {}, 'What the app has put in this folder'),
       h('table', {},
-        row('Corrected copies (_fixed)', 'The result: the set to upload. Never removed by the app.', 'fixed', open('fixed')),
+        row('Corrected copies (_fixed)', 'The result: the set to upload. Removed only by "Reset this folder" below.', 'fixed', open('fixed')),
         row('Set aside by the scan (_dupes)', 'Exact copies and the weaker of similar shots. Deleting them is permanent.', 'dupes',
           open('dupes'), h('button', { class: 'btn small danger', disabled: !has('dupes'), onclick: removeDupes }, 'Delete permanently')),
         row('Set aside by you (_rejected)', 'Photos you marked yourself. Deleting them is permanent.', 'rejected',
@@ -1416,6 +1438,10 @@ function viewCleanup(view) {
           h('button', { class: 'btn small', disabled: !has('cache'), onclick: removeCache }, 'Remove')),
         row('Index (.photofocus)', 'The index, your picks and adjustments, and the undo history. Includes the cache.', 'index',
           h('button', { class: 'btn small', disabled: !has('index'), onclick: removeIndex }, 'Remove')))),
+    h('div', { class: 'card' }, h('h2', {}, 'Start over'),
+      h('p', { class: 'muted' }, 'Put everything back the way it was before Photo Focus worked on this folder: set-aside and ' +
+        'organised files return to their places, the corrected copies and the index are removed. Your photos and videos are not changed.'),
+      h('button', { class: 'btn danger', disabled: !canReset, onclick: resetFolder }, 'Reset this folder…')),
     h('div', { class: 'card' }, h('div', { class: 'editor-row' },
       h('button', { class: 'btn', onclick: () => window.host.openFolder(S.root) }, 'Open this folder in Explorer'),
       h('button', { class: 'btn', onclick: forget }, 'Close this folder'))));

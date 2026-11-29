@@ -302,7 +302,7 @@ def api_option(q, body):
 
 
 def api_summary(q, body):
-    from photofocus import apply, clean, db, fix, organise, report
+    from photofocus import apply, clean, db, fix, organise, report, reset
 
     root = _root(q.get("root"))
     use = {k: {"bytes": v["bytes"], "files": v["files"], "path": str(v["path"])}
@@ -333,6 +333,7 @@ def api_summary(q, body):
             "adjusted": conn.execute("SELECT COUNT(*) FROM adjust").fetchone()[0],
             "raw": _raw_choice(conn),
             "to_write": fix.pending(conn, root),
+            "reset": reset.plan(conn, root),   # what "Reset this folder" would put back and remove
             "fixed_changed": conn.execute(
                 "SELECT COUNT(*) FROM fixes WHERE note NOT LIKE '%used as it is' "
                 "AND note NOT LIKE '%copied unchanged' AND note NOT LIKE '%colour left as shot'"
@@ -517,7 +518,7 @@ def api_job_start(q, body):
 
     root = _root(body.get("root"))
     action = str(body.get("action"))
-    if action not in ("scan", "import") and not _indexed(root):
+    if action not in ("scan", "import", "reset") and not _indexed(root):
         raise ApiError(409, "this folder has not been scanned yet")
     try:
         return jobs.start(root, action, body.get("options") or {}).view()
