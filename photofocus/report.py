@@ -224,7 +224,8 @@ _ROLE_LABEL = {"keeper": "keep", "move": "move to _dupes", "keep_both": "keep bo
                "undecided": "undecided"}
 _KIND_LABEL = {"near": "Similar shots", "exact": "Exact copies", "raw_jpeg": "RAW + JPEG",
                "video": "Similar videos", "cross": "Copies kept in another folder",
-               "cull": "Worth a second look"}
+               "cull": "Worth a second look", "scene": "Same scene",
+               "manual": "Set aside by you"}
 
 
 def _eyes_text(m: dict) -> str:
@@ -245,7 +246,7 @@ def _eyes_text(m: dict) -> str:
 
 def _group_kind(g: dict) -> str:
     """Filter category: video groups are split out from the photo kinds."""
-    if g["kind"] in ("cull", "cross", "manual"):
+    if g["kind"] in ("cull", "cross", "manual", "scene"):
         return g["kind"]
     if g["members"] and all(m["file_kind"] == "video" for m in g["members"]):
         return "video"

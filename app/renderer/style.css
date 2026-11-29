@@ -149,9 +149,16 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .reset-text { white-space: normal; }
 .reset-text ul { margin: .4rem 0 .6rem 1.2rem; padding: 0; }
 .reset-text li { margin: .25rem 0; color: var(--text); }
+.form-row { display: block; margin: .55rem 0; color: var(--text); }
+.form-row > span { display: block; font-size: 12px; color: var(--muted); margin-bottom: .2rem; }
+.wide-input { width: 100%; font: inherit; padding: .35rem .5rem; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--text); }
+.form-row .editor-row .wide-input { flex: 1; }
+.dest-add { margin: .9rem 0 0; }
 .chip-rows { margin-bottom: .2rem; }
 .chip-row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .55rem; }
 .chip-label { width: 11.5rem; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.chip-label.narrow { width: auto; margin-right: .3rem; }
 .toolbar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .9rem; }
 .chip { font: inherit; font-size: 13px; padding: .25rem .7rem; border-radius: 999px; border: 1px solid var(--line);
   background: var(--panel); color: var(--text); cursor: pointer; }
@@ -229,6 +236,15 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .shot .novid { height: 130px; display: flex; align-items: center; justify-content: center; background: var(--stage); border-radius: 4px; }
 .aside-large { display: block; max-width: 100%; max-height: 60vh; margin: 0 auto; border-radius: 6px; }
 .shot img { width: 100%; height: 130px; object-fit: contain; background: var(--stage); border-radius: 4px; display: block; }
+/* a small video-camera mark in the corner of a video's thumbnail: enough to
+   tell it from a photo, without covering the frame */
+.play { position: absolute; width: 26px; height: 18px; border-radius: 4px; background: #000a; pointer-events: none; }
+.play::before { content: ''; position: absolute; left: 5px; top: 5px; width: 10px; height: 8px; border-radius: 2px; background: #fff; }
+.play::after { content: ''; position: absolute; left: 15px; top: 5px; border-style: solid; border-width: 4px 6px 4px 0;
+  border-color: transparent #fff transparent transparent; }
+.shot .play { top: 111px; left: 9px; }   /* bottom left of the 130px picture */
+.photo .pic { position: relative; }
+.photo .pic .play { bottom: 6px; left: 6px; }
 .shot .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 3px; }
 .shot .tag { position: absolute; top: 8px; left: 8px; }
 .scene-break { grid-column: 1 / -1; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); padding-top: .4rem; }

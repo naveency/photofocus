@@ -275,6 +275,70 @@ def api_info(q, body):
     }
 
 
+# --- upload destinations (the app's own; see destinations.py) ---------------------
+
+def api_destinations(q, body):
+    """The destinations, and for an open folder how much of it each has had."""
+    from photofocus import destinations, gphotos, upload
+
+    out = {"kinds": destinations.schema(), "destinations": destinations.listing()}
+    for d in out["destinations"]:
+        d["signin"] = gphotos.status(d["id"]) if d["kind"] == "gphotos" else None
+    if q.get("root"):
+        root = _root(q.get("root"))
+        if _indexed(root):
+            conn = _connect(root)
+            try:
+                for d in out["destinations"]:
+                    d["progress"] = {}
+                    for what in upload.WHAT:
+                        p = upload.plan(conn, root, d["id"], what)
+                        d["progress"][what] = {k: p[k] for k in ("total", "pending", "bytes", "pending_bytes", "last")}
+            finally:
+                conn.close()
+    return out
+
+
+def api_destination_save(q, body):
+    from photofocus import destinations
+
+    try:
+        destinations.save(body)
+    except ValueError as e:
+        raise ApiError(400, str(e)) from e
+    return api_destinations(q, body)
+
+
+def api_destination_remove(q, body):
+    from photofocus import destinations
+
+    destinations.remove(str(body.get("id") or ""))
+    return api_destinations(q, body)
+
+
+def api_destination_test(q, body):
+    """Try the destination with what is stored for it. Returns {"ok", "message"}."""
+    from photofocus import upload
+
+    try:
+        upload.test(str(body.get("id") or ""))
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "message": str(e)}
+    return {"ok": True, "message": "The destination can be reached."}
+
+
+def api_destination_connect(q, body):
+    """Start a Google sign-in for a destination. Returns the address to open."""
+    from photofocus import destinations, gphotos
+
+    dest = destinations.get(str(body.get("id") or ""))
+    if dest is None or dest["kind"] != "gphotos":
+        raise ApiError(404, "no such Google Photos destination")
+    url = gphotos.begin(dest["id"], dest["settings"]["client_id"], dest["secrets"].get("client_secret", ""),
+                        lambda token: destinations.set_secret(dest["id"], "refresh_token", token))
+    return {"url": url}
+
+
 def _raw_choice(conn) -> dict:
     """How this folder's RAW files are turned into pictures, and whether the
     RawTherapee converter is there to be chosen."""
@@ -284,25 +348,29 @@ def _raw_choice(conn) -> dict:
 
 
 def api_option(q, body):
-    """Set a choice for this folder. Only the RAW source exists so far."""
-    from photofocus import db, fix
+    """Set a choice for this folder: the RAW source, whether the picks have been
+    reviewed, or how loosely shots of the same scene are grouped."""
+    from photofocus import db, fix, overrides, scenes
 
     root = _root(body.get("root"))
     key, value = str(body.get("key")), str(body.get("value"))
-    allowed = {"raw_source": fix.RAW_SOURCES, "reviewed": ("0", "1")}
+    allowed = {"raw_source": fix.RAW_SOURCES, "reviewed": ("0", "1"), "scene": scenes.CHOICES}
     if value not in allowed.get(key, ()):
         raise ApiError(400, "unknown option")
     conn = _connect(root)
     try:
         db.set_option(conn, key, value)
         fix.forget(root)
-        return {"raw": _raw_choice(conn)}
+        if key == "scene":   # quick: the colours were measured by the scan
+            scenes.rebuild(conn)
+            overrides.reapply(conn)
+        return {"raw": _raw_choice(conn), "scene": scenes.chosen(conn)}
     finally:
         conn.close()
 
 
 def api_summary(q, body):
-    from photofocus import apply, clean, db, fix, organise, report, reset
+    from photofocus import apply, clean, db, fix, organise, report, reset, scenes
 
     root = _root(q.get("root"))
     use = {k: {"bytes": v["bytes"], "files": v["files"], "path": str(v["path"])}
@@ -333,7 +401,8 @@ def api_summary(q, body):
             "adjusted": conn.execute("SELECT COUNT(*) FROM adjust").fetchone()[0],
             "raw": _raw_choice(conn),
             "to_write": fix.pending(conn, root),
-            "reset": reset.plan(conn, root),   # what "Reset this folder" would put back and remove
+            "reset": reset.plan(conn, root),
+            "scene": scenes.chosen(conn),   # how loosely same-scene shots are grouped   # what "Reset this folder" would put back and remove
             "fixed_changed": conn.execute(
                 "SELECT COUNT(*) FROM fixes WHERE note NOT LIKE '%used as it is' "
                 "AND note NOT LIKE '%copied unchanged' AND note NOT LIKE '%colour left as shot'"
@@ -425,10 +494,12 @@ def api_all(q, body):
         marked = {r[0] for r in conn.execute("SELECT file_id FROM group_members WHERE role='move'")}
         grouped = {r[0] for r in conn.execute(
             "SELECT gm.file_id FROM group_members gm JOIN groups g ON g.id=gm.group_id "
-            "WHERE g.kind != 'cull'")}
+            "WHERE g.kind NOT IN ('cull', 'scene')")}
         look = {r[0]: r[1] for r in conn.execute(
             "SELECT gm.file_id, g.reason FROM group_members gm JOIN groups g ON g.id=gm.group_id "
             "WHERE g.kind = 'cull'")}
+        in_scene = {r[0] for r in conn.execute(
+            "SELECT gm.file_id FROM group_members gm JOIN groups g ON g.id=gm.group_id WHERE g.kind='scene'")}
         by_hand = {r[0] for r in conn.execute("SELECT file_id FROM decisions")}
         adjusted = {r[0] for r in conn.execute("SELECT file_id FROM adjust")}
         fixed = {r["file_id"]: r["note"] or "" for r in conn.execute("SELECT file_id, note FROM fixes")}
@@ -445,6 +516,7 @@ def api_all(q, body):
                 "where": "marked" if r["id"] in marked else "kept",
                 "grouped": r["id"] in grouped, "look": look.get(r["id"]),
                 "by_hand": r["id"] in by_hand, "adjusted": r["id"] in adjusted,
+                "scene": r["id"] in in_scene,
                 "copy": None if note is None else ("as_shot" if note.endswith(plain) else "corrected"),
             })
         for a in aside.listing(conn, root):
@@ -545,10 +617,12 @@ def api_job_cancel(q, body):
     return job.view()
 
 
-GET = {"/api/aside": api_aside, "/api/info": api_info, "/api/all": api_all, "/api/import/plan": api_import_plan, "/api/status": api_status, "/api/library": api_library, "/api/summary": api_summary,
+GET = {"/api/destinations": api_destinations, "/api/aside": api_aside, "/api/info": api_info, "/api/all": api_all, "/api/import/plan": api_import_plan, "/api/status": api_status, "/api/library": api_library, "/api/summary": api_summary,
        "/api/groups": api_groups, "/api/photos": api_photos, "/api/job": api_job,
        "/api/organise/plan": api_organise_plan, "/api/across": api_across}
-POST = {"/api/library/add": api_library_add, "/api/library/remove": api_library_remove,
+POST = {"/api/destinations/save": api_destination_save, "/api/destinations/remove": api_destination_remove,
+        "/api/destinations/test": api_destination_test, "/api/destinations/connect": api_destination_connect,
+        "/api/library/add": api_library_add, "/api/library/remove": api_library_remove,
         "/api/role": api_role, "/api/adjust": api_adjust, "/api/job": api_job_start,
         "/api/option": api_option,
         "/api/job/cancel": api_job_cancel, "/api/across/resolve": api_across_resolve}

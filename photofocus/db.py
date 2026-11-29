@@ -119,7 +119,9 @@ CREATE TABLE IF NOT EXISTS looks (
     file_id     INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
     luma_mean   REAL,                  -- 0-1
     dark_frac   REAL,                  -- share of pixels that are nearly black
-    bright_frac REAL                   -- share of pixels that are nearly white
+    bright_frac REAL,                  -- share of pixels that are nearly white
+    luma_std    REAL,                  -- 0-1; near zero = nothing in the frame
+    hist        TEXT                   -- 64-bin colour histogram, hex (scenes.py)
 );
 
 -- Moves made by `organise` (into dated folders), for its undo.
@@ -142,6 +144,19 @@ CREATE TABLE IF NOT EXISTS adjust (
 CREATE TABLE IF NOT EXISTS options (
     key   TEXT PRIMARY KEY,
     value TEXT
+);
+
+-- What has been uploaded from this folder, by destination (upload.py). The
+-- destinations themselves belong to the app; this record stays with the folder.
+CREATE TABLE IF NOT EXISTS uploads (
+    dest_id     TEXT NOT NULL,
+    what        TEXT NOT NULL,         -- 'fixed' or 'originals'
+    rel_path    TEXT NOT NULL,         -- within _fixed, or within the folder
+    size        INTEGER,
+    mtime       REAL,
+    uploaded_at REAL,
+    remote      TEXT,                  -- where it went
+    PRIMARY KEY (dest_id, what, rel_path)
 );
 """
 
@@ -186,4 +201,9 @@ def connect(root: Path) -> sqlite3.Connection:
     # An index made before hand adjustments existed has no fixes.adj column.
     if "adj" not in {r["name"] for r in conn.execute("PRAGMA table_info(fixes)")}:
         conn.execute("ALTER TABLE fixes ADD COLUMN adj TEXT")
+    # ... and one made before blank frames and scenes were looked for lacks these.
+    have = {r["name"] for r in conn.execute("PRAGMA table_info(looks)")}
+    for col, kind in (("luma_std", "REAL"), ("hist", "TEXT")):
+        if col not in have:
+            conn.execute(f"ALTER TABLE looks ADD COLUMN {col} {kind}")
     return conn

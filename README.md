@@ -23,8 +23,8 @@ Nothing is ever deleted or overwritten by the pipeline. Set-aside files are **mo
 into the folder's own subfolders (reversible with `undo`): `_dupes/` for what the
 scan picked (exact copies and the weaker of similar shots) and `_rejected/` for
 what you set aside by hand. Corrected photos are written to
-`_fixed/` next to the untouched originals. Everything runs locally; no photo leaves
-the machine.
+`_fixed/` next to the untouched originals. Everything runs locally. No photo leaves
+the machine unless you upload it yourself, to a destination you set up.
 
 ## Install (Windows)
 
@@ -58,6 +58,33 @@ node app/release.js 0.4.0
 What the installer contains besides photofocus, and under which licences, is
 listed in `THIRD-PARTY-NOTICES.txt` inside the installed app's `resources/engine`
 folder. The ffmpeg in it is an LGPL build downloaded when the installer is built.
+
+## Uploading
+
+The Upload tab sends a folder's photos and videos somewhere else. A destination
+is set up once and used for any folder:
+
+- **A folder or drive.** An external drive, a network share, a synced folder.
+- **Amazon S3 or compatible** (Backblaze B2, Cloudflare R2, Wasabi, MinIO: give
+  the service's endpoint). Needs a bucket and an access key that may list the
+  bucket and put objects in it. Large files go up in parts.
+- **Google Photos.** Google only allows uploads through a sign-in registered
+  with Google, so you create one: in the Google Cloud console make a project,
+  switch on the *Photos Library API*, and create an OAuth client of type
+  *Desktop app*. Its client ID and secret go into the destination; "Connect to
+  Google" then opens the consent page in your browser. Only the append-only
+  permission is asked for: the app can add photos and albums, and cannot read
+  or change the rest of the library. Each folder gets an album of its name.
+
+What is sent is either the finished set in `_fixed` or the kept originals.
+Everything goes under the photo folder's own name at the destination. What has
+been sent is recorded in the folder's index, so uploading again sends only what
+is new or changed, and a stopped upload is simply started again. Nothing is ever
+deleted at a destination.
+
+Access keys and the Google sign-in are stored in the app's data folder
+(`destinations.json`), encrypted by Windows for your user account. Nothing about
+any photo folder is kept there.
 
 ## Setup (to run from source)
 
@@ -110,6 +137,7 @@ folder, open that folder, do the work there. Three rules hold throughout:
 | Overview | Scan, see the counts and unusual camera settings, move the set-aside photos to `_dupes` and `_rejected` (and undo it), organise the kept photos into dated folders (and undo it), write the corrected copies. |
 | Review | Every group as thumbnails. **Keep this** / **Set aside** changes a pick, **Keep all** says "these are not duplicates", **Back to automatic** forgets your changes in a group. Click a photo for the large viewer: arrows step through photos and groups, `K` keeps, `X` sets aside. |
 | Colour | Every kept photo as its corrected copy will look. Click one to adjust it with a live preview: how much of the automatic white balance to use, warmth, tint, exposure, contrast and saturation. An adjustment can be applied to the photo's whole scene. |
+| Upload | Send the finished set (`_fixed`) or the kept originals to a destination: another folder or drive, an S3 bucket (Amazon or compatible), or Google Photos. Destinations are set up once for the app; only new or changed files are sent each time. |
 | Clean up | What the app has put in the folder, with buttons to remove the cache, the index, or (permanently) the duplicates. |
 
 The Review tab also lists two kinds of group that are not duplicates within

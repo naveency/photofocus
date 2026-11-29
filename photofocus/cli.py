@@ -228,6 +228,10 @@ def cmd_pick(args: argparse.Namespace) -> int:
     if found:
         print("Worth a second look (nothing is set aside): "
               + ", ".join(f"{n} {k}" for k, n in found.items()))
+    from photofocus import scenes
+    sc = scenes.rebuild(conn)
+    if sc["groups"]:
+        print(f"Same scene (nothing is set aside): {sc['groups']} groups, {sc['files']} files")
     overrides.reapply(conn)  # picks made by hand in the app win over the automatic ones
     conn.close()
     if not st["groups_in"]:

@@ -246,9 +246,22 @@ Not part of 1-6, still to do:
       left to those editors.
 - [ ] **Near-duplicates across folders.** Across folders only byte-identical
       files are found today; a resized or re-saved copy is not.
-- [ ] **Upload to album.** Send `_fixed` to Google Photos from the app. Needs the
-      user's own Google Cloud OAuth client; the first feature that sends photos
-      off the machine, so strictly opt-in.
+- [x] **Upload.** Done 2026-11-28 as a feature of its own (Upload tab):
+      destinations belong to the app (`destinations.py`, secrets through
+      `vault.py`), what was sent is recorded per folder (`uploads` table).
+      Kinds: a folder or drive, S3 and compatible (`s3.py`, own SigV4 client,
+      checked against Amazon's published signing examples and a stand-in
+      server, including multipart), Google Photos (`gphotos.py`, the user's
+      own OAuth client, append-only scope). Google Photos was exercised only
+      against a stand-in for Google's services, never the real ones; real S3
+      was not tried either.
+- [x] **Same-scene groups (looser matching).** Done 2026-11-28: shots by one
+      camera moments apart with overlapping colour histograms become a group
+      of kind `scene`, all kept (`scenes.py`). Per-folder level on the Review
+      tab: off, careful (default), wide.
+- [x] **Blank frames.** Done 2026-11-28: a photo, or a video's middle frame,
+      whose brightness hardly varies is suggested under "Worth a second look".
+- [x] **Photos / videos filter** as a second row on All photos and Review.
 - [x] **Installer (Windows).** Done 2026-11-28: `node app/build.js` produces
       `app/dist/Photo Focus Setup <version>.exe` (264 MB; 884 MB installed). It
       carries its own Python with the libraries, exiftool, ffmpeg and the face

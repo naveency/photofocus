@@ -40,6 +40,9 @@ const S = {
   help: new Set(),   // overview steps whose help is open
   sideBySide: false, // colour editor: as shot next to corrected
   all: null, allFilter: 'all', allCamera: '', allSearch: '', allSort: 'time',   // the All photos tab
+  allType: 'all',      // its second filter: 'all', 'photo' or 'video'
+  reviewType: 'all',   // the same second filter on the Review tab
+  dest: null, uploadWhat: 'fixed',   // the Upload tab: destinations, and what to send
   allSel: new Set(),   // file ids ticked there
   info: false,         // the Details panel beside a large photo: open or closed
   infoGroups: new Set(),   // which of its groups are open
@@ -97,7 +100,7 @@ function showAbout() {
     h('p', {}, 'Cleans up a folder of photos and videos. The name spells out what it does:'),
     (S.acronym || []).map(([letter, text, done]) => h('div', { class: 'about-row' },
       h('b', {}, letter), h('span', {}, text, done ? null : h('span', { class: 'muted' }, '  (planned)')))),
-    h('p', {}, `Version ${S.version}. Everything runs on this computer; no photo leaves it.`),
+    h('p', {}, `Version ${S.version}. Everything runs on this computer. No photo leaves it unless you upload it yourself, to a destination you set up.`),
     S.updateBox = h('div', { class: 'update-box' }));
   renderUpdate();
   ask({ title: 'Photo Focus', body, ok: 'Close', info: true }).then(() => { S.updateBox = null; });
@@ -200,6 +203,10 @@ function infoSection(target) {
   return d;
 }
 
+// A small video-camera mark in the corner of a thumbnail, so a video can be told
+// from a photo at a glance without the frame being covered.
+const playMark = (isVideo) => (isVideo ? h('span', { class: 'play', title: 'Video', 'aria-label': 'Video' }) : null);
+
 // ---------------------------------------------------------------- library
 async function loadLibrary() {
   S.folders = (await api('/api/library')).folders;
@@ -298,7 +305,7 @@ async function selectFolder(path) {
   S.across = false;
   S.root = path;
   S.tab = 'overview';
-  S.summary = S.groups = S.photos = S.all = null;
+  S.summary = S.groups = S.photos = S.all = S.dest = null;
   S.editing = null;
   S.filter = 'all';
   S.stamp = Date.now();
@@ -370,7 +377,7 @@ function render() {
       h('button', { class: 'btn primary', onclick: () => startJob('scan') }, 'Scan this folder')));
     return;
   }
-  ({ overview: viewOverview, photos: viewPhotos, duplicates: viewDuplicates, colour: viewColour, cleanup: viewCleanup })[S.tab](view);
+  ({ overview: viewOverview, photos: viewPhotos, duplicates: viewDuplicates, colour: viewColour, upload: viewUpload, cleanup: viewCleanup })[S.tab](view);
 }
 
 function setTab(tab) {
@@ -436,7 +443,7 @@ function renderJob() {
 
 async function jobEnded() {
   S.stamp = Date.now();
-  S.groups = S.photos = S.all = null;
+  S.groups = S.photos = S.all = S.dest = null;
   S.editing = null;
   await loadLibrary().catch(() => {});
   if (S.job && S.job.root === S.root) await refresh();
@@ -509,7 +516,8 @@ const STEP_HELP = {
   1: [
     ['What it does.', 'Reads every photo and video in this folder and its subfolders, then finds exact copies, shots that look alike (bursts, repeated poses) and RAW + JPEG pairs of the same shot.'],
     ['Picking the best shot.', 'In each group of similar photos one is chosen to keep: faces with open eyes count most, then sharpness. The rest are marked to set aside. Nothing is moved yet.'],
-    ['Second-look suggestions.', 'Photos that look blurry, nearly black or blown out, screenshots and very short videos are pointed out. They are only suggestions and are never set aside for you.'],
+    ['Second-look suggestions.', 'Photos that look blurry, nearly black, blown out or blank (a lens cap, a pocket, a plain surface), screenshots and very short videos are pointed out. They are only suggestions and are never set aside for you.'],
+    ['Same-scene groups.', 'Shots of the same subject taken moments apart, such as a group asked to pose again or a car from several sides, are put together so you can choose among them. Nothing in these groups is set aside for you. How loosely they are matched is set on the Review tab.'],
     ['What it changes.', 'Nothing of yours. It adds one hidden folder, .photofocus, holding the index and previews.'],
     ['When to scan again.', 'After adding photos to the folder or removing some. Picks you made yourself are kept.'],
   ],
@@ -543,8 +551,9 @@ const STEP_HELP = {
     ['Running it again.', 'Only what changed is rewritten: photos you adjusted, a different RAW choice, or picks you changed. Copies of photos you have since set aside are removed from _fixed.'],
   ],
   6: [
-    ['What to upload.', 'The _fixed folder is the finished set. "Open _fixed folder" shows it in Explorer.'],
-    ['How.', 'Drag the folder\'s contents into your photo library in the browser, or point the library\'s own uploader at the folder. Uploading directly from this app is planned but not built yet.'],
+    ['What to upload.', 'The _fixed folder is the finished set: corrected copies and the kept videos. The Upload tab can send that, or the kept originals as they came from the camera.'],
+    ['Where to.', 'A destination is set up once on the Upload tab and then used for any folder: another folder or drive, an Amazon S3 bucket (or a compatible service), or Google Photos.'],
+    ['Running it again.', 'Only files that are new or changed since the last upload are sent, so an upload that was stopped is simply started again. Nothing is ever deleted at the destination.'],
     ['What stays here.', 'Your originals, the set-aside photos in _dupes and _rejected and the copies in _fixed all remain in this folder until you remove them yourself.'],
   ],
 };
@@ -628,10 +637,11 @@ function viewOverview(view) {
       act(5, s.fixed ? 'Write copies again' : 'Write copies', () => startJob('fix'))),
     step(6, state(6, false, 'later'), 'Upload',
       s.fixed
-        ? `_fixed holds ${plural(s.fixed, 'photo')} and the kept videos: the finished set. Upload that folder to your photo library.`
+        ? `_fixed holds ${plural(s.fixed, 'photo')} and the kept videos: the finished set. Send it to a drive, a bucket or Google Photos from the Upload tab.`
         : 'When the copies are written, the _fixed folder is the set to upload.',
-      act(6, 'Open _fixed folder', () => window.host.openFolder(s.usage.fixed.path),
-        { disabled: !(s.usage.fixed && s.usage.fixed.files) })));
+      h('button', { class: 'btn', disabled: !(s.usage.fixed && s.usage.fixed.files),
+        onclick: () => window.host.openFolder(s.usage.fixed.path) }, 'Open _fixed folder'),
+      act(6, 'Upload…', () => setTab('upload'))));
 
   const NEXT_TEXT = {
     2: 'Next: review which photo is kept in each group of similar shots.',
@@ -774,8 +784,8 @@ const ALL_FILTERS = [
   ['adjusted', 'Adjusted by me', (p) => p.adjusted],
   ['by_hand', 'Picked by me', (p) => p.by_hand],
   ['look', 'Worth a second look', (p) => !!p.look],
+  ['scene', 'In a same-scene group', (p) => p.scene],
   ['single', 'Not in any group', (p) => !p.grouped],
-  ['video', 'Videos', (p) => p.kind === 'video'],
 ];
 const WHERE_TAG = {
   kept: ['keeper', 'Kept'], marked: ['move', 'To set aside'],
@@ -808,8 +818,14 @@ function viewPhotos(view) {
   const search = S.allSearch.trim().toLowerCase();
   const narrowed = S.all.filter((p) => (!S.allCamera || p.camera === S.allCamera)
     && (!search || p.rel_path.toLowerCase().includes(search)));
+  // Two filters that work together: what has happened to a file (the first row)
+  // and whether it is a photo or a video (the second). Each row's counts are
+  // for the other row's current choice, so a count is what a click would show.
+  const mixed = narrowed.some(isVideo) && narrowed.some((p) => !isVideo(p));
+  if (!mixed) S.allType = 'all';   // nothing to choose between
+  const typed = ofType(S.allType);
   const test = ALL_FILTERS.find((f) => f[0] === S.allFilter)[2];
-  const shown = narrowed.filter(test);
+  const shown = narrowed.filter((p) => test(p) && typed(p));
   const sorts = {
     time: null,   // as delivered: by capture time, set-aside files last
     name: (a, b) => name(a).localeCompare(name(b), undefined, { numeric: true }),
@@ -818,12 +834,17 @@ function viewPhotos(view) {
   };
   if (sorts[S.allSort]) shown.sort(sorts[S.allSort]);
 
-  const chips = h('div', { class: 'toolbar' }, ALL_FILTERS.map(([key, label, fn]) => {
-    const n = narrowed.filter(fn).length;
-    return n || key === 'all' ? h('button', {
-      class: `chip${S.allFilter === key ? ' on' : ''}`, onclick: () => { S.allFilter = key; render(); },
-    }, `${label} (${n})`) : null;
-  }));
+  const chips = h('div', { class: 'chip-rows' },
+    h('div', { class: 'chip-row' }, ALL_FILTERS.map(([key, label, fn]) => {
+      const n = narrowed.filter((p) => fn(p) && typed(p)).length;
+      return n || key === 'all' || key === S.allFilter ? h('button', {
+        class: `chip${S.allFilter === key ? ' on' : ''}`, onclick: () => { S.allFilter = key; render(); },
+      }, `${label} (${n})`) : null;
+    })),
+    mixed ? h('div', { class: 'chip-row' }, h('span', { class: 'chip-label narrow' }, 'Of those'),
+      TYPES.map(([key, label]) => h('button', {
+        class: `chip${S.allType === key ? ' on' : ''}`, onclick: () => { S.allType = key; render(); },
+      }, `${label} (${narrowed.filter((p) => test(p) && ofType(key)(p)).length})`))) : null);
   const find = h('input', {
     type: 'search', class: 'find', placeholder: 'Find by file name', value: S.allSearch,
     oninput: (e) => {
@@ -907,6 +928,7 @@ function viewPhotos(view) {
       }) : null;
       grid.insertBefore(h('div', { class: `shot${S.allSel.has(p.file_id) ? ' ticked' : ''}`, title: p.rel_path, onclick: () => large(p) },
         pic,
+        playMark(p.kind === 'video'),
         tick,
         h('span', { class: `tag ${cls}` }, label),
         h('div', { class: 'name' }, name(p)),
@@ -931,8 +953,15 @@ function viewPhotos(view) {
 const ROLE_LABEL = { keeper: 'Keep', keep_both: 'Keep (RAW + JPEG)', move: 'Set aside', undecided: 'Undecided' };
 const KIND_LABEL = {
   near: 'Similar shots', exact: 'Exact copies', raw_jpeg: 'RAW + JPEG', video: 'Similar videos',
-  cross: 'Copies in another folder', cull: 'Worth a second look', manual: 'Set aside by you',
+  scene: 'Same scene', cross: 'Copies in another folder', cull: 'Worth a second look', manual: 'Set aside by you',
 };
+// The second filter, shared by All photos and Review: photos, videos or both.
+const TYPES = [['all', 'Photos and videos'], ['photo', 'Photos'], ['video', 'Videos']];
+const isVideo = (x) => (x.kind || x.file_kind) === 'video';
+const ofType = (type) => (x) => type === 'all' || (type === 'video') === isVideo(x);
+// A group counts as a video group when it holds a video, and as a photo group
+// when it holds a photo (a Live Photo's group is both).
+const groupOfType = (type) => (g) => type === 'all' || g.members.some(ofType(type));
 const groupEls = new Map();
 
 async function loadGroups() {
@@ -952,7 +981,7 @@ async function loadGroups() {
 const byHand = (m) => m.by_hand && !m.moved;
 
 function shownGroups() {
-  return S.groups.filter((g) => S.filter === 'all' ? true
+  return S.groups.filter(groupOfType(S.reviewType)).filter((g) => S.filter === 'all' ? true
     : S.filter === 'hand' ? g.members.some(byHand)
     : g.category === S.filter);
 }
@@ -968,32 +997,64 @@ function viewDuplicates(view) {
   // per folder; none of it is counted in "All".
   // Each count says what it counts: groups for the kinds the scan found, photos
   // for what was picked by hand, files for what has been moved.
+  const asideAll = S.aside || [];
+  const everything = [...S.groups.flatMap((g) => g.members), ...asideAll];
+  const mixed = everything.some(isVideo) && everything.some((x) => !isVideo(x));
+  if (!mixed) S.reviewType = 'all';   // nothing to choose between
+  const pool = S.groups.filter(groupOfType(S.reviewType));
   const here = h('div', { class: 'chip-row' }, h('span', { class: 'chip-label' }, 'In the folder, to review'),
     // With nothing left, "All (0 groups)" beside the moved counts reads as a fault.
-    S.groups.length ? chip('all', 'All', plural(S.groups.length, 'group')) : chip('all', 'Nothing left to review', ''));
+    pool.length ? chip('all', 'All', plural(pool.length, 'group')) : chip('all', 'Nothing left to review', ''));
   for (const [key, label] of Object.entries(KIND_LABEL)) {
-    const of = S.groups.filter((g) => g.category === key);
+    const of = pool.filter((g) => g.category === key);
     if (!of.length) continue;
     here.append(key === 'manual'
       ? chip(key, label, plural(of.reduce((n, g) => n + g.members.filter((m) => !m.moved).length, 0), 'photo'))
       : chip(key, label, plural(of.length, 'group')));
   }
-  const mine = S.groups.reduce((n, g) => n + g.members.filter(byHand).length, 0);
-  if (mine) here.append(chip('hand', 'Changed by me', plural(mine, 'photo')));
+  const mine = pool.reduce((n, g) => n + g.members.filter(byHand).length, 0);
+  if (mine) here.append(chip('hand', 'Changed by me', plural(mine, 'file')));
 
   const gone = h('div', { class: 'chip-row' }, h('span', { class: 'chip-label' }, 'Already moved out'));
   const moved = [['aside', 'dupes', 'By the scan, in _dupes'], ['rejected', 'rejected', 'By you, in _rejected']]
-    .map(([key, folder, label]) => ({ key, folder, label, files: (S.aside || []).filter((f) => f.folder === folder) }));
+    .map(([key, folder, label]) => ({
+      key, folder, label, files: asideAll.filter((f) => f.folder === folder).filter(ofType(S.reviewType)),
+    }));
   for (const m of moved) {
     if (m.files.length) gone.append(chip(m.key, m.label, plural(m.files.length, 'file')));
     else if (S.filter === m.key) S.filter = 'all';
   }
+  // The second filter. Its counts are for what the rows above currently show.
+  const current = moved.find((m) => m.key === S.filter);
+  const countOf = (type) => (current
+    ? asideAll.filter((f) => f.folder === current.folder).filter(ofType(type)).length
+    : S.groups.filter(groupOfType(type)).filter((g) => S.filter === 'all' ? true
+      : S.filter === 'hand' ? g.members.some(byHand) : g.category === S.filter).length);
+  const types = mixed ? h('div', { class: 'chip-row' }, h('span', { class: 'chip-label' }, 'Of those'),
+    TYPES.map(([key, label]) => h('button', {
+      class: `chip${S.reviewType === key ? ' on' : ''}`, onclick: () => { S.reviewType = key; render(); },
+    }, `${label} (${countOf(key)})`))) : null;
   const note = h('div', { class: 'toolbar' });
-  const bar = h('div', { class: 'chip-rows' }, here, gone.children.length > 1 ? gone : null, note);
+  const bar = h('div', { class: 'chip-rows' }, here, gone.children.length > 1 ? gone : null, types, note);
   if (S.filter === 'all') here.children[1].classList.add('on');   // in case the filter was just reset
   const open = moved.find((m) => m.key === S.filter);
   if (open) { viewAside(view, bar, note, open.files, open.folder); return; }
-  note.append(h('span', { class: 'muted small-text' },
+  // How loosely shots of the same scene are grouped: a choice for this folder.
+  const sceneLevel = S.summary.scene || 'careful';
+  const scene = h('select', {
+    title: 'Groups shots of the same subject taken moments apart, such as repeated poses. Nothing in these groups is set aside for you.',
+    onchange: async (e) => {
+      if (busy()) { toast('Wait for the current job to finish, or stop it.'); e.target.value = sceneLevel; return; }
+      try {
+        S.summary.scene = (await api('/api/option', { root: S.root, key: 'scene', value: e.target.value })).scene;
+        S.groups = S.all = null;
+        if (S.filter === 'scene') S.filter = 'all';
+        await refresh();
+      } catch (err) { toast(err.message); }
+    },
+  }, [['off', 'Same-scene groups: off'], ['careful', 'Same-scene groups: careful'], ['wide', 'Same-scene groups: wide']]
+    .map(([v, label]) => h('option', { value: v, selected: v === sceneLevel }, label)));
+  note.append(scene, h('span', { class: 'muted small-text' },
     'Click a photo to view it large. Green is kept, red is set aside. Use the buttons to change a pick.'));
 
   const list = h('div', {});
@@ -1052,6 +1113,7 @@ function viewAside(view, bar, note, files, folder) {
     };
     return h('div', { class: 'shot aside', onclick: open },
       pic,
+      playMark(f.kind === 'video'),
       h('div', { class: 'name', title: f.from }, f.from),
       h('div', { class: 'muted' }, bytes(f.size)),
       h('button', {
@@ -1099,7 +1161,7 @@ function groupEl(g, groups) {
 function photoEl(g, m, groups) {
   const dims = m.width && m.height ? `${m.width}×${m.height} · ` : '';
   const pic = h('div', { class: 'pic', onclick: () => openViewer(groups, g, m) },
-    h('img', { loading: 'lazy', src: imgUrl('thumb', m.file_id), alt: '' }));
+    h('img', { loading: 'lazy', src: imgUrl('thumb', m.file_id), alt: '' }), playMark(m.file_kind === 'video'));
   pic.firstChild.addEventListener('error', () => { pic.replaceChildren(h('div', { class: 'muted' }, 'no preview')); });
   return h('div', { class: `photo ${m.role}` },
     pic,
@@ -1447,6 +1509,158 @@ function viewCleanup(view) {
       h('button', { class: 'btn', onclick: forget }, 'Close this folder'))));
 }
 
+// ---------------------------------------------------------------- upload
+// Sending the finished set (or the kept originals) somewhere else. Destinations
+// belong to the app and are set up once; what has been sent from this folder is
+// recorded in the folder, so each destination shows how much is still to go.
+async function loadDest() {
+  try {
+    S.dest = await api(`/api/destinations?${query({ root: S.root })}`);
+  } catch (e) { S.dest = { kinds: {}, destinations: [] }; toast(e.message); }
+  if (S.tab === 'upload') render();
+}
+
+const DEST_HELP = {
+  folder: 'Another folder on this computer, an external drive or a network share. Files are copied there, each one checked for size.',
+  s3: 'A bucket at Amazon S3, or at a service that works the same way (Backblaze B2, Cloudflare R2, Wasabi, MinIO): give that service\'s endpoint. The key needs permission to list the bucket and to put objects in it.',
+  gphotos: 'Google only lets an app upload through a sign-in registered with Google. In the Google Cloud console, create a project, switch on the "Photos Library API", and create an OAuth client of type "Desktop app"; its client ID and secret go here. Then press "Connect to Google". Photo Focus can only add photos; it cannot see or change the rest of your library.',
+};
+
+function destSummary(d) {
+  const t = d.settings;
+  if (d.kind === 'folder') return t.path;
+  if (d.kind === 's3') return `${t.endpoint ? `${t.endpoint} · ` : ''}bucket ${t.bucket}${t.prefix ? ` / ${t.prefix}` : ''}`;
+  return d.connected ? 'Connected to Google' : 'Not connected to Google yet';
+}
+
+function editDest(kind, d) {
+  const spec = S.dest.kinds[kind];
+  const inputs = {};
+  const field = (f, secret) => {
+    const kept = secret && d && d.has.includes(f.key);
+    const input = h('input', {
+      type: secret ? 'password' : 'text', class: 'find wide-input', autocomplete: 'off', spellcheck: false,
+      value: secret ? '' : ((d && d.settings[f.key]) || (kind === 's3' && f.key === 'region' ? 'us-east-1' : '')),
+      placeholder: kept ? 'Kept. Type only to replace it.' : '',
+    });
+    inputs[f.key] = { input, secret };
+    const pick = kind === 'folder' && f.key === 'path' ? h('button', { class: 'btn small', onclick: async () => {
+      const chosen = await window.host.pickFolder('Choose the folder to upload to');
+      if (chosen) input.value = chosen;
+    } }, 'Choose…') : null;
+    return h('label', { class: 'form-row' }, h('span', {}, f.label), h('div', { class: 'editor-row' }, input, pick));
+  };
+  const name = h('input', { type: 'text', class: 'find wide-input', value: d ? d.name : spec.label, spellcheck: false });
+  const error = h('p', { class: 'update-error' });
+  const body = h('div', { class: 'reset-text' },
+    h('p', { class: 'muted small-text' }, DEST_HELP[kind]),
+    h('label', { class: 'form-row' }, h('span', {}, 'Name'), name),
+    spec.settings.map((f) => field(f, false)), spec.secrets.map((f) => field(f, true)),
+    h('p', { class: 'muted small-text' }, spec.secrets.length
+      ? 'Secrets are stored on this computer encrypted by Windows for your user account, and are never shown again.' : ''),
+    error);
+  const save = async () => {
+    const data = { id: d && d.id, kind, name: name.value, settings: {}, secrets: {} };
+    for (const [key, { input, secret }] of Object.entries(inputs)) (secret ? data.secrets : data.settings)[key] = input.value;
+    try {
+      S.dest = await api(`/api/destinations/save?${query({ root: S.root })}`, data);
+      return true;
+    } catch (e) { error.textContent = e.message; return false; }
+  };
+  // The box stays open until the destination is saved or the user cancels.
+  const again = () => ask({ title: d ? `Change ${d.name}` : `Add: ${spec.label}`, body, ok: 'Save', wide: true })
+    .then(async (yes) => { if (yes && !await save()) return again(); render(); return null; });
+  again();
+}
+
+function viewUpload(view) {
+  if (!S.dest) { view.replaceChildren(h('p', { class: 'muted' }, 'Loading…')); loadDest(); return; }
+  const s = S.summary;
+  const counts = { fixed: s.usage.fixed ? s.usage.fixed.files : 0 };
+  const whatLabel = { fixed: 'The finished set (_fixed)', originals: 'The kept originals' };
+  const what = h('select', { onchange: (e) => { S.uploadWhat = e.target.value; render(); } },
+    Object.entries(whatLabel).map(([v, label]) => h('option', { value: v, selected: v === S.uploadWhat }, label)));
+  const intro = h('div', { class: 'card' }, h('h2', {}, 'Upload'),
+    h('p', { class: 'muted' }, 'Send this folder\'s photos and videos to a destination. Only files that are new or changed since the last ' +
+      'upload are sent, nothing is deleted at the destination, and nothing in this folder is changed.'),
+    h('div', { class: 'toolbar' }, h('span', {}, 'What to send:'), what,
+      h('span', { class: 'muted small-text' }, S.uploadWhat === 'fixed'
+        ? (counts.fixed ? 'Corrected copies and the kept videos.' : 'Nothing has been written to _fixed yet: write the copies first (step 5 on the Overview).')
+        : 'The files as they came from the camera, leaving out everything set aside.')));
+
+  const upload = async (d) => {
+    const p = d.progress[S.uploadWhat];
+    if (await ask({
+      title: `Upload to ${d.name}?`,
+      body: `${plural(p.pending, 'file')} (${bytes(p.pending_bytes)}) will be sent` +
+        (p.total > p.pending ? `; the other ${p.total - p.pending} are already there.` : '.') +
+        (d.kind === 'gphotos' ? ' They go into an album named after this folder.' : ' They go under a folder named after this one.'),
+      ok: 'Upload',
+    })) startJob('upload', { dest: d.id, what: S.uploadWhat });
+  };
+  const test = async (d, button) => {
+    button.disabled = true; button.textContent = 'Testing…';
+    try {
+      const r = await api('/api/destinations/test', { id: d.id });
+      toast(r.ok ? `${d.name}: ${r.message}` : `${d.name}: ${r.message}`);
+    } catch (e) { toast(e.message); }
+    button.disabled = false; button.textContent = 'Test';
+  };
+  const connect = async (d) => {
+    try {
+      const { url } = await api('/api/destinations/connect', { id: d.id });
+      window.open(url);   // opens in the browser, where Google asks for consent
+      toast('Finish signing in to Google in the browser window that opened.');
+      const poll = async () => {
+        await loadDest();
+        const now = S.dest.destinations.find((x) => x.id === d.id);
+        if (now && now.signin && now.signin.state === 'waiting' && S.tab === 'upload') setTimeout(poll, 1500);
+        else if (now && now.signin && now.signin.state === 'failed') toast(`Google: ${now.signin.message}`);
+      };
+      setTimeout(poll, 1500);
+    } catch (e) { toast(e.message); }
+  };
+  const remove = async (d) => {
+    if (await ask({
+      title: `Remove ${d.name}?`,
+      body: 'The destination and its stored keys are removed from this computer. Nothing already uploaded is touched.',
+      ok: 'Remove', danger: true,
+    })) {
+      S.dest = await api(`/api/destinations/remove?${query({ root: S.root })}`, { id: d.id });
+      render();
+    }
+  };
+
+  const rows = S.dest.destinations.map((d) => {
+    const p = (d.progress || {})[S.uploadWhat];
+    const state = !p ? '' : !p.total ? 'Nothing to send yet.'
+      : !p.pending ? `All ${plural(p.total, 'file')} are there${p.last ? ` (last sent ${new Date(p.last * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })})` : ''}.`
+      : p.pending === p.total ? `${plural(p.total, 'file')} to send (${bytes(p.pending_bytes)}).`
+      : `${p.pending} of ${plural(p.total, 'file')} still to send (${bytes(p.pending_bytes)}).`;
+    const ready = d.connected && p && p.pending > 0;
+    const testBtn = h('button', { class: 'btn small', onclick: () => test(d, testBtn) }, 'Test');
+    return h('tr', {},
+      h('td', {}, h('b', {}, d.name), h('div', { class: 'muted small-text' }, `${S.dest.kinds[d.kind].label} · ${destSummary(d)}`),
+        d.signin && d.signin.state === 'waiting' ? h('div', { class: 'small-text' }, 'Waiting for the sign-in in the browser…') : null,
+        d.signin && d.signin.state === 'failed' ? h('div', { class: 'small-text update-error' }, d.signin.message) : null),
+      h('td', { class: 'muted' }, state),
+      h('td', {}, h('div', { class: 'editor-row' },
+        d.kind === 'gphotos' ? h('button', { class: `btn small${d.connected ? '' : ' primary'}`, onclick: () => connect(d) },
+          d.connected ? 'Connect again' : 'Connect to Google') : null,
+        h('button', { class: `btn small${ready ? ' primary' : ''}`, disabled: !ready || busy(), onclick: () => upload(d) }, 'Upload'),
+        testBtn,
+        h('button', { class: 'btn small', onclick: () => editDest(d.kind, d) }, 'Change'),
+        h('button', { class: 'btn small', onclick: () => remove(d) }, 'Remove'))));
+  });
+  const list = h('div', { class: 'card' }, h('h2', {}, 'Destinations'),
+    rows.length ? h('table', {}, rows)
+      : h('p', { class: 'muted' }, 'No destination yet. Add one below; it is set up once and then used for any folder.'),
+    h('div', { class: 'toolbar dest-add' }, h('span', { class: 'muted' }, 'Add a destination:'),
+      Object.entries(S.dest.kinds).map(([kind, spec]) =>
+        h('button', { class: 'btn', onclick: () => editDest(kind, null) }, spec.label))));
+  view.replaceChildren(intro, list);
+}
+
 // ---------------------------------------------------------------- wiring
 window.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.altKey || e.metaKey) return;
@@ -1487,7 +1701,7 @@ async function init() {
   const cfg = await window.host.config();
   S.base = `http://127.0.0.1:${cfg.port}`;
   S.token = cfg.token;
-  $('version').textContent = `Version ${cfg.version} · runs entirely on this computer`;
+  $('version').textContent = `Version ${cfg.version} · runs on this computer`;
   S.version = cfg.version;
   $('about').onclick = showAbout;
   $('update-note').onclick = showAbout;

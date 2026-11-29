@@ -88,11 +88,17 @@ def _scan(job: Job, conn, root: Path, opts: dict) -> dict:
 def _cull(job: Job, conn, root: Path) -> None:
     from photofocus import cull
 
-    found = cull.rebuild(conn, root, progress=job.begin("Looking for blurry and accidental shots"))
+    from photofocus import scenes
+
+    found = cull.rebuild(conn, root, progress=job.begin("Looking for blurry, blank and accidental shots"))
     if found:
-        names = {"blurry": "blurry", "dark": "nearly black", "bright": "blown out",
+        names = {"blurry": "blurry", "dark": "nearly black", "bright": "blown out", "blank": "blank",
                  "screenshot": "screenshots", "short": "very short videos"}
         job.say("Worth a second look: " + ", ".join(f"{n} {names[k]}" for k, n in found.items()))
+    job.begin("Grouping shots of the same scene")
+    sc = scenes.rebuild(conn)   # after cull: it uses the colour figures measured there
+    if sc["groups"]:
+        job.say(f"{sc['groups']} groups of shots of the same scene ({sc['files']} files), nothing set aside")
 
 
 def _repick(job: Job, conn, root: Path, opts: dict) -> dict:
@@ -236,6 +242,27 @@ def _clean(job: Job, conn, root: Path, opts: dict) -> dict:
     return {"freed": freed, "parts": parts}
 
 
+def _upload(job: Job, conn, root: Path, opts: dict) -> dict:
+    """Send the finished set (or the kept originals) to a destination."""
+    from photofocus import upload
+
+    what = str(opts.get("what") or "fixed")
+    try:
+        st = upload.run(conn, root, str(opts.get("dest")), what,
+                        progress=job.begin("Uploading"), check=job.check)
+    except Cancelled:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise Problem(f"The upload could not start: {e}") from e
+    if st["failed"]:
+        first = "; ".join(f"{name}: {why}" for name, why in st["failed"][:3])
+        raise Problem(f"{st['sent']} files uploaded, {st['left']} not: {first}. "
+                      "What was sent is recorded; upload again to send the rest.")
+    job.say(f"Uploaded {st['sent']} files ({_human(st['bytes'])})" if st["sent"]
+            else "Nothing to upload: everything is already there")
+    return {"sent": st["sent"], "bytes": st["bytes"]}
+
+
 class Problem(Exception):
     """A job could not finish for a reason the user can act on."""
 
@@ -260,7 +287,7 @@ def _reset(job: Job, conn, root: Path, opts: dict) -> dict:
     return st
 
 
-ACTIONS = {"reset": _reset, "import": _import, "scan": _scan, "repick": _repick, "apply": _apply, "undo": _undo, "restore": _restore,
+ACTIONS = {"upload": _upload, "reset": _reset, "import": _import, "scan": _scan, "repick": _repick, "apply": _apply, "undo": _undo, "restore": _restore,
            "fix": _fix, "clean": _clean, "organise": _organise, "organise_undo": _organise_undo}
 
 _jobs: dict[str, Job] = {}
