@@ -482,7 +482,10 @@ def api_photos(q, body):
             for it in scene:
                 adj = adjs.get(it["id"])
                 row = fixed.get(it["id"])
-                stale = row is not None and (row["adj"] or "") != adjust.sig(adj or adjust.DEFAULT)
+                # The part before "|" is the hand adjustment the copy was written
+                # with; the rest says how a RAW was converted (see fix._sig).
+                stale = row is not None and (
+                    (row["adj"] or "").partition("|")[0] != adjust.sig(adj or adjust.DEFAULT))
                 out.append({
                     "file_id": it["id"], "rel_path": it["rel_path"], "kind": it["kind"],
                     "capture_time": it["capture_time"], "camera": it["camera"],

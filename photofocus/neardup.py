@@ -35,6 +35,12 @@ T_CAP = 16         # neither hash may disagree by more than this
 T_IDENTICAL = 4    # BOTH hashes within this = same frame -> safe to auto-resolve
 T_LOOSE = 14       # looser edge, only trusted with the burst signal below
 BURST_WINDOW = 4.0  # seconds; same-camera shots this close are burst candidates
+# A pose is often taken again a few seconds later ("one more"). Such a retake is
+# the same picture as far as the looser hash threshold goes, but falls outside
+# the burst window, and used to be left out of the group its neighbours formed.
+# Up to this many seconds it is taken in, provided the same number of people is
+# in it (checked in pick.py, where the faces are known).
+RETAKE_WINDOW = 12.0
 T_VIDEO = 6        # video mid-frame similarity
 DUR_TOL = 1.0      # seconds; videos must match duration this closely
 
@@ -119,7 +125,7 @@ def _edges_photos(items):
             burst = (
                 pd <= T_LOOSE and a["camera"] and a["camera"] == b["camera"]
                 and a["t"] is not None and b["t"] is not None
-                and abs(a["t"] - b["t"]) <= BURST_WINDOW
+                and abs(a["t"] - b["t"]) <= RETAKE_WINDOW
             )
             if visual or burst:
                 edges.append((a["id"], b["id"]))

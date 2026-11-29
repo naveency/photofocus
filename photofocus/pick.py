@@ -2,6 +2,7 @@
 ranking left 'undecided' (bursts and retakes of the same scene).
 
 Ranking, in order:
+  0. not a frame much darker than the others (a flash that did not fire)
   1. fewest faces with closed eyes (a face missing from a frame, or one whose eyes
      couldn't be read, counts as a smaller penalty)
   2. sharpest faces (whole-image sharpness when the group has no faces)
@@ -27,6 +28,11 @@ from photofocus.grouping import _keeper_sort_key
 
 _MISSING_FACE_PENALTY = 0.5
 _UNKNOWN_EYES_PENALTY = 0.25
+# A frame much darker than the brightest of its group (the flash did not fire)
+# is passed over even when more faces were found in it: under this share of the
+# brightest frame's average brightness it counts as dark.
+_DARK_SHARE = 0.7
+_DARK_PENALTY = 3.0
 
 
 def _shot_key(rel_path: str) -> tuple[str, str]:
@@ -76,28 +82,59 @@ def _shots(members: list[dict]) -> list[dict]:
     return shots
 
 
+def same_people(a: int, b: int) -> bool:
+    """Whether two face counts can be the same people. Up to seven faces the
+    counts must agree: a photo of two people and one of three are different
+    pictures. In a crowd the detector's count wavers from frame to frame (46,
+    50, 48 for one hall of people), so there one in eight is allowed."""
+    return abs(a - b) <= max(a, b) // 8
+
+
 def _resembles(anchor: dict, shot: dict) -> bool:
     if anchor["phash"] is None or shot["phash"] is None:
         return False
     pd = hamming(anchor["phash"], shot["phash"])
     dd = hamming(anchor["dhash"], shot["dhash"])
     if min(pd, dd) <= neardup.T_TIGHT and max(pd, dd) <= neardup.T_CAP:
-        return True
-    close_in_time = (anchor["t"] is not None and shot["t"] is not None
-                     and abs(anchor["t"] - shot["t"]) <= 3 * neardup.BURST_WINDOW)
-    return pd <= neardup.T_LOOSE and close_in_time
+        return True   # the same picture, whatever the faces found in it
+    if anchor["t"] is None or shot["t"] is None or pd > neardup.T_LOOSE:
+        return False
+    gap = abs(anchor["t"] - shot["t"])
+    if gap <= neardup.BURST_WINDOW:
+        return True   # one burst: a face turned away is a worse frame, not another picture
+    # A retake some seconds later, alike only loosely: the same picture if the
+    # same people are in it. Someone joining or leaving makes it a different one.
+    return (gap <= neardup.RETAKE_WINDOW and "q" in anchor and "q" in shot
+            and same_people(anchor["q"]["faces"], shot["q"]["faces"]))
 
 
 def _split(shots: list[dict]) -> list[list[dict]]:
+    """Shots in time order, put with the first cluster they belong to: one whose
+    first shot they resemble, or whose latest shot they resemble and follow
+    within the retake window. The second rule keeps a pose together when its
+    frames are each like the one before but the last is no longer like the
+    first enough (a dark frame after a bright one, a slow change of framing);
+    the time limit keeps a long sequence from chaining into one group."""
     clusters: list[list[dict]] = []
     for s in shots:
         for c in clusters:
-            if _resembles(c[0], s):
+            last = c[-1]
+            follows = (last["t"] is not None and s["t"] is not None
+                       and abs(s["t"] - last["t"]) <= neardup.RETAKE_WINDOW)
+            if _resembles(c[0], s) or (follows and _resembles(last, s)):
                 c.append(s)
                 break
         else:
             clusters.append([s])
     return clusters
+
+
+def _luma(root, m: dict) -> float | None:
+    """Average brightness (0-255) of a shot, from a small copy of it."""
+    import numpy as np
+
+    img = imaging.load_upright(root, m["id"], m["rel_path"], m["kind"], m["orientation"], 64)
+    return float(np.asarray(img.convert("L"), dtype=np.float32).mean()) if img is not None else None
 
 
 def _quality(conn, root, scorer: FaceScorer, m: dict) -> dict:
@@ -121,11 +158,15 @@ def _quality(conn, root, scorer: FaceScorer, m: dict) -> dict:
 def _choose(cluster: list[dict]) -> tuple[dict, str]:
     """Return (winning shot, human-readable reason)."""
     max_faces = max(s["q"]["faces"] for s in cluster)
+    brightest = max((s.get("luma") or 0.0) for s in cluster)
+
+    def dark(s):
+        return s.get("luma") is not None and s["luma"] < _DARK_SHARE * brightest
 
     def key(s):
         q = s["q"]
         penalty = (q["eyes_closed"] + _MISSING_FACE_PENALTY * (max_faces - q["faces"])
-                   + _UNKNOWN_EYES_PENALTY * q["eyes_unknown"])
+                   + _UNKNOWN_EYES_PENALTY * q["eyes_unknown"] + _DARK_PENALTY * dark(s))
         sharp = (q["face_sharp"] or 0.0) if max_faces else s["sharp"]
         return (penalty, -sharp, -s["res"], _keeper_sort_key(s["rep"]["rel_path"]))
 
@@ -146,6 +187,9 @@ def _choose(cluster: list[dict]) -> tuple[dict, str]:
         worse = sum(1 for s in ranked[1:] if s["q"]["eyes_closed"] > q["eyes_closed"])
         if worse:
             why += f"; {worse} other frame{'s' if worse != 1 else ''} had more closed eyes"
+    darker = sum(1 for s in cluster if dark(s) and s is not best)
+    if darker and not dark(best):
+        why += f"; {darker} much darker frame{'s' if darker != 1 else ''} passed over"
     return best, f"best of {len(cluster)} shots: {name} ({why})"
 
 
@@ -183,7 +227,13 @@ def run(conn, root, progress=None) -> dict:
     try:
         for n, gid in enumerate(gids, 1):
             members = _load_group(conn, gid)
-            clusters = _split(_shots(members))
+            shots = _shots(members)
+            if len(shots) > 1:   # who is in each shot decides what counts as a retake
+                for s in shots:
+                    s["q"] = _quality(conn, root, scorer, s["rep"])
+                    s["luma"] = _luma(root, s["rep"])
+                    stats["shots_scored"] += 1
+            clusters = _split(shots)
             conn.execute("DELETE FROM groups WHERE id=?", (gid,))
             for cluster in clusters:
                 if len(cluster) == 1:
@@ -196,9 +246,6 @@ def run(conn, root, progress=None) -> dict:
                     else:
                         stats["split_off"] += 1
                     continue
-                for s in cluster:
-                    s["q"] = _quality(conn, root, scorer, s["rep"])
-                    stats["shots_scored"] += 1
                 best, reason = _choose(cluster)
                 roles: dict[int, str] = {}
                 scores: dict[int, float] = {}

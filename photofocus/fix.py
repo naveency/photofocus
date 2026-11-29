@@ -161,6 +161,11 @@ _EMBEDDED: dict = {}           # (path, mtime) -> tag holding the full-size JPEG
 RAW_SOURCES = ("camera", "engine", "develop")
 
 
+# How a copy converted by RawTherapee is marked in `fixes.adj`: a copy made with
+# an earlier profile (see rawengine.PROFILE) counts as out of date.
+_ENGINE_TAG = "engine" if rawengine.PROFILE == 1 else f"engine{rawengine.PROFILE}"
+
+
 def chosen_source(conn, explicit: str | None = None) -> str:
     """The RAW source in force: the one asked for, else the one chosen for this
     folder in the app, else the default."""
@@ -232,7 +237,8 @@ def pending(conn, root: Path | None = None) -> int:
         base, _, how = sig.partition("|")
         if base != adjust.sig(adjs.get(it["id"], adjust.DEFAULT)):
             n += 1
-        elif it["kind"] == "raw" and ((how == "engine") != want_engine
+        elif it["kind"] == "raw" and (how.startswith("engine") != want_engine
+                                      or (want_engine and how != _ENGINE_TAG)
                                       or (source == "develop" and how != "")):
             n += 1
     n += sum(1 for fid in written if fid not in kept)
@@ -287,7 +293,7 @@ def _mark_sources(root: Path, items: list[dict], source: str | None = None) -> l
 def _sig(it: dict, adj: dict) -> str:
     """What a written copy depends on besides the photo itself. A copy made one
     way is redone when the RAW source setting changes."""
-    how = "|engine" if it.get("engine") else (
+    how = "|" + _ENGINE_TAG if it.get("engine") else (
         "|camera" if it["kind"] == "raw" and not it.get("develop") else "")
     return adjust.sig(adj) + how
 
@@ -806,7 +812,8 @@ _ENGINE_LOCK = threading.Lock()
 def _engine_wanted(it: dict, adj: dict) -> list:
     """The white balance and exposure `fix` would pass to RawTherapee."""
     gains = _gains_for(it, adj)
-    return [[round(v, 4) for v in gains] if gains else None, round(adj["exposure"], 4)]
+    return [[round(v, 4) for v in gains] if gains else None, round(adj["exposure"], 4),
+            rawengine.PROFILE]
 
 
 def _engine_cached(root: Path, it: dict) -> tuple[Image.Image, list] | None:
@@ -843,7 +850,7 @@ def _engine_preview(root: Path, it: dict, adj: dict, develop: bool) -> Image.Ima
             im.save(d / f"{it['id']}.jpg", "JPEG", quality=92)
             (d / f"{it['id']}.json").write_text(json.dumps(wanted), encoding="utf-8")
             return im
-    if held is None:
+    if held is None or held[1][2:] != wanted[2:]:   # none, or made with an earlier profile
         return None
     im, made = held
     a, b = wanted[0] or (0.0, 0.0), made[0] or (0.0, 0.0)

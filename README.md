@@ -233,8 +233,9 @@ Always look at the report before `apply`.
   downloads it (about 116 MB, checked against a known SHA-256) the first time
   "develop from sensor data" is chosen. White balance and exposure are applied to the sensor data,
   so large corrections stay clean; clipped highlights are reconstructed; lens
-  distortion and vignetting are corrected; the tone curve is matched to the
-  camera's rendering; and noise reduction is set from the ISO. It takes about
+  distortion is corrected (darker corners are left as the lens drew them, since
+  RawTherapee brightens them far more than the camera does); the tone curve is
+  matched to the camera's rendering; and noise reduction is set from the ISO. It takes about
   6 seconds a photo. The colour editor in the app shows the real conversion: a
   quick picture at once, replaced by the developed one a few seconds after the
   sliders rest. The small pictures on the Colour page use the last conversion

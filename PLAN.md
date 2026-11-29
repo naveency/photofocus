@@ -136,6 +136,50 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
         blacks, dull colour, and skin pulled cold by the automatic white balance.
       Also: the "blurry" label fits low-detail shots badly; and `scan` on its own
       leaves groups undecided until `pick` runs (command line only).
+- [x] **Same-scene groups** (2026-11-29, from the user's screenshots; the
+      user's rules: a photo is never in a duplicates group and a same-scene
+      group at once, and photos with different numbers of people are not the
+      same scene). The same-scene step matched camera, time and colours only,
+      so in front of one backdrop a couple and the same couple joined by a
+      third person were one "scene", with the shot with more faces always
+      named best; and it grouped the kept shot of a duplicates pair again with
+      its neighbours. Now (`scenes.py`): a photo in a group of duplicates or
+      exact copies takes no part, and a run is split wherever the number of
+      faces changes. Cost, accepted: a face the detector misses in one frame
+      splits a real run, and a pose shot three times, two of them a
+      duplicates pair, leaves the third on its own with no suggestion. On the
+      test shoot: 10 groups became 8 (two pans across a room dropped, the
+      group a ninth person joined split in two, the pair with a missed face
+      dropped). Checked on a copy of the test shoot's
+      index (with made-up duplicate pairs, since that shoot has none) and by
+      a scan in the app; not on the user's own folder.
+      Retakes join their duplicates group (same day, user: "866, 867 and 868
+      should be the same set of duplicates"; checked on the user's shoot of
+      193 JPGs, copied to a scratch folder). Three causes, three changes:
+      - The looser likeness test applied only within 4 s (`BURST_WINDOW`), so
+        a pose taken again 6 s later stayed out. It now applies up to 12 s
+        (`neardup.RETAKE_WINDOW`), and beyond the burst window only when the
+        same number of people is in both shots (`pick.same_people`: equal up
+        to seven faces, one in eight allowed in a crowd, where the count
+        wavers between 46 and 52 for one hall of people).
+      - A group was split by comparing every shot with its first shot only,
+        so with 866 in the group 868 fell out. A shot now also belongs with
+        the group's latest shot when it resembles it and follows within 12 s
+        (`pick._split`).
+      - Merged groups showed that the best shot could be a frame where the
+        flash did not fire (most faces found). A frame under 0.7 of the
+        brightest frame's average brightness is now passed over
+        (`pick._DARK_SHARE`), and the reason says so.
+      On that shoot: 65 duplicates groups and 11 same-scene groups, with 16
+      photos in two groups, became 60 duplicates groups and none in two;
+      104 set aside before, 111 now. 866/867/868 are one group; the 2-people
+      and 3-people photos stay separate; the two crowd groups that kept a
+      dark frame now keep a bright one. One group is large: 24 frames of one
+      crowd pose (three groups before) keep a single shot. Seen in the app's
+      Review tab after a fresh scan (138 s). The dark look of set-aside
+      photos in the Review tab is the app dimming them, not their exposure.
+      Also fixed: the Colour page said every RAW copy was "adjusted since it
+      was written" (it compared the whole mark, not the hand adjustment).
 - [ ] **C. Tests in the repo.** The end-to-end tests (pipeline through the API,
       cull / organise / across folders, non-ASCII names) live in a temp folder;
       move them into the repo as a test suite.
@@ -191,8 +235,41 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
         Found while doing it: with no adjustment RawTherapee's picture is
         clearly brighter than the camera's JPEG (mean 127 against 112 on that
         file), which the tone matching was meant to prevent.
-        Still to do: find out why it is brighter; run the whole shoot through
-        it and judge the noise settings on more photos.
+        Found and fixed 2026-11-29 (after 0.4.4): the cause was the lens
+        vignetting correction. Ten photos compared (five per camera, ISO 100
+        to 12800), each converted with one setting switched off at a time.
+        The tone matching works (without it the picture is 20 to 45 levels of
+        255 darker). Baseline exposure, the look table, highlight
+        reconstruction, noise reduction and the camera profile made no
+        difference. Vignetting correction did: RawTherapee's lens database
+        removes vignetting in full, the camera only in part, and the tone
+        matching looks at the picture before any lens correction. With it on,
+        the centre was 1 to 11 levels brighter than the camera's JPEG and the
+        corners 15 to 40; the whole frame 4 to 14. It is now off
+        (`UseVignette=false`; distortion correction stays): whole frame 0 to 6
+        brighter, corners 2 to 12 darker than the camera's, centre unchanged.
+        Not done: matching the camera's partial correction (that would need a
+        measuring pass per photo, about 3 s more).
+        `rawengine.PROFILE` now numbers the profile; copies in `_fixed` and
+        cached previews made with an earlier one count as out of date.
+        Noise settings judged 2026-11-29 (after 0.4.4). All 96 photos of the
+        test shoot went through the app with the engine: 96 converted, none
+        failed, 601 s (6.3 s each). Measured against the camera's JPEG (noise
+        in flat areas of the middle of the frame, full size), the copies
+        carried 2.5 to 5 times its luminance noise from ISO 1600 up. Cause:
+        "detail recovery" was 82, which protects fine texture, noise included;
+        with it the luminance strength made almost no difference (crops at 0,
+        the table's value, twice and four times it looked alike). Now detail
+        recovery 50 and `_LUMA` 12 / 30 / 45 / 65 at ISO 1600 / 3200 / 6400 /
+        12800 (was 6 / 12 / 20 / 28). On the 16 representative photos: noise
+        1.1 to 1.9 times the camera's at ISO 6400 to 12800 (was 2.5 to 6),
+        faces at ISO 8000 and 12800 still show more detail than the camera's
+        JPEG; at ISO 3200 and 6400 on the EOS R6 Mark III they are a little
+        softer than the camera's (its JPEG is sharpened more). Judged by eye
+        on six faces and six flat areas only. Colour noise is under one level
+        of 255 and was left alone.
+        Open: per photo or automatic choice of the engine; matching the
+        camera's partial vignetting correction; sharpening to match the camera.
       - [x] *Choose the source in the app* (done 2026-11-28). A dropdown on the
         "Write corrected copies" step, per folder, stored in the folder's index
         (`options` table). Per photo, or automatic for large corrections, is

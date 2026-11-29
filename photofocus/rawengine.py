@@ -4,12 +4,25 @@ RawTherapee is a separate program (GPLv3) that photofocus only runs through its
 command line; it is optional, and without it a RAW's picture comes from the
 JPEG the camera stored inside it. What it adds over that JPEG: white balance and
 exposure are applied to the sensor data, so large corrections stay clean; clipped
-highlights are reconstructed; lens distortion and vignetting are corrected from
-its lens database; and the tone curve is matched to the camera's own rendering,
-so the result looks like the camera's JPEG to begin with.
+highlights are reconstructed; lens distortion is corrected from its lens database; and the tone curve is
+matched to the camera's own rendering, so the result looks like the camera's
+JPEG to begin with.
+
+Vignetting is left as the lens drew it. RawTherapee's database removes it in
+full, where the camera removes only part, and its tone matching looks at the
+picture before any lens correction. With it on, ten test photos from two
+cameras came out 4 to 14 levels of 255 brighter than the camera's JPEG overall
+and 15 to 40 brighter in the corners; with it off, 0 to 6 overall, the corners
+2 to 12 darker than the camera's.
 
 Noise reduction is set from the ISO and kept lighter than RawTherapee's bundled
-high-ISO profile, which was found to smooth faces more than the camera does."""
+high-ISO profile, which was found to smooth faces more than the camera does.
+Two settings decide it: the luminance strength (the _LUMA table) and "detail
+recovery", which protects fine texture, noise included. At 82, as first used,
+detail recovery left the luminance strength with almost no effect and copies
+carried 2.5 to 5 times the camera's noise in flat areas (96 photos measured).
+At 50, with the strengths below, it is 1 to 2.3 times, and faces still show at
+least the detail of the camera's JPEG; at 20 and below skin turns waxy."""
 
 from __future__ import annotations
 
@@ -28,7 +41,11 @@ from photofocus import runtime
 _NAMES = ("rawtherapee-cli.exe", "rawtherapee-cli")
 _MAX_LOG = math.log(3.0)   # largest per-channel gain passed to the converter
 # (ISO, luminance noise reduction 0-100); in between is interpolated on log ISO.
-_LUMA = ((800, 0.0), (1600, 6.0), (3200, 12.0), (6400, 20.0), (12800, 28.0), (51200, 40.0))
+_LUMA = ((800, 0.0), (1600, 12.0), (3200, 30.0), (6400, 45.0), (12800, 65.0), (51200, 80.0))
+
+# Raised when the profile below changes what a conversion looks like: copies
+# and previews made with an earlier one are then out of date.
+PROFILE = 2
 
 _PROFILE = """[Exposure]
 Auto=false
@@ -50,7 +67,7 @@ Enabled=true
 Enhance=false
 Median=false
 Luma={luma:.0f}
-Ldetail=82
+Ldetail=50
 Chroma=15
 Method=Lab
 LMethod=SLI
@@ -65,7 +82,7 @@ Passes=1
 [LensProfile]
 LcMode=lfauto
 UseDistortion=true
-UseVignette=true
+UseVignette=false
 UseCA=false
 
 [Color Management]
