@@ -7,6 +7,8 @@ places, and nothing accumulates anywhere else:
                                        safe to remove; rebuilt on demand.
   dupes   <root>/_dupes/               the duplicates `apply` moved aside. Removing
                                        this is the real, permanent deletion.
+  rejected <root>/_rejected/           the photos the user set aside by hand.
+                                       Removing this is just as permanent.
   index   <root>/.photofocus/         the index, report and undo history.
 
 `_fixed/` holds the corrected photos, i.e. the result, so `clean` never touches it."""
@@ -17,9 +19,9 @@ import shutil
 from pathlib import Path
 
 from photofocus.db import DB_DIRNAME
-from photofocus.media import DUPES_DIRNAME, FIXED_DIRNAME
+from photofocus.media import DUPES_DIRNAME, FIXED_DIRNAME, REJECTED_DIRNAME
 
-PARTS = ("cache", "dupes", "index")
+PARTS = ("cache", "dupes", "rejected", "index")
 
 
 def _paths(root: Path) -> dict[str, Path]:
@@ -29,6 +31,7 @@ def _paths(root: Path) -> dict[str, Path]:
     return {
         "cache": root / DB_DIRNAME / "cache",
         "dupes": root / DUPES_DIRNAME,
+        "rejected": root / REJECTED_DIRNAME,
         "index": root / DB_DIRNAME,
     }
 

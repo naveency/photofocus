@@ -3,14 +3,22 @@
   "productName": "Photo Focus",
   "version": "0.3.0",
   "description": "Desktop app for photofocus: review duplicates, adjust colour, write the cleaned-up set.",
-  "author": "Photo Focus",
+  "author": "Naveen Yarlagadda",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/naveency/photofocus.git"
+  },
   "private": true,
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "setup": "node setup.js",
-    "dist": "node build.js"
+    "dist": "node build.js",
+    "release": "node release.js"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
     "electron": "^45.5.0",
@@ -19,13 +27,37 @@
   "build": {
     "appId": "app.photofocus.desktop",
     "productName": "Photo Focus",
-    "directories": { "output": "dist" },
-    "files": ["main.js", "preload.js", "renderer/**/*", "package.json"],
-    "extraResources": [{ "from": "build/engine", "to": "engine" }],
+    "directories": {
+      "output": "dist",
+      "buildResources": "resources"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "updates.js",
+      "renderer/**/*",
+      "resources/icon.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/engine",
+        "to": "engine"
+      }
+    ],
     "asar": true,
     "win": {
-      "target": [{ "target": "nsis", "arch": ["x64"] }],
-      "signAndEditExecutable": false
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "resources/icon.ico",
+      "artifactName": "PhotoFocus-Setup-${version}.${ext}",
+      "signExecutable": false
     },
     "nsis": {
       "oneClick": true,
@@ -34,6 +66,13 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Photo Focus",
       "deleteAppDataOnUninstall": false
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "naveency",
+        "repo": "photofocus"
+      }
+    ]
   }
 }

@@ -139,8 +139,9 @@ def _organise_undo(job: Job, conn, root: Path, opts: dict) -> dict:
 def _apply(job: Job, conn, root: Path, opts: dict) -> dict:
     from photofocus import apply
 
-    st = apply.apply(conn, root, progress=job.begin("Moving duplicates to _dupes"))
-    job.say(f"Moved {st['moved']} files ({_human(st['bytes'])}) to _dupes"
+    st = apply.apply(conn, root, progress=job.begin("Moving the set-aside files"))
+    where = [f"{n} to {name}" for n, name in ((st["dupes"], "_dupes"), (st["rejected"], "_rejected")) if n]
+    job.say(f"Moved {st['moved']} files ({_human(st['bytes'])}): {' and '.join(where) or 'nothing to move'}"
             + (f"; {st['skipped']} skipped, already there" if st["skipped"] else ""))
     return st
 
@@ -219,11 +220,13 @@ def _fix(job: Job, conn, root: Path, opts: dict) -> dict:
 
 
 def _clean(job: Job, conn, root: Path, opts: dict) -> dict:
-    from photofocus import clean, fix
+    from photofocus import clean, fix, media
 
     parts = [p for p in opts.get("parts") or [] if p in clean.PARTS]
-    if "dupes" in parts and "index" not in parts:
-        conn.execute("DELETE FROM moves")   # nothing left to undo
+    if "index" not in parts:
+        for part, folder in (("dupes", media.DUPES_DIRNAME), ("rejected", media.REJECTED_DIRNAME)):
+            if part in parts:   # nothing of that folder is left to undo or put back
+                conn.execute("DELETE FROM moves WHERE to_path LIKE ?", (folder + "/%",))
         conn.commit()
     conn.close()
     fix.forget(root)

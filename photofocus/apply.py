@@ -7,17 +7,23 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from photofocus.media import DUPES_DIRNAME
+from photofocus.media import DUPES_DIRNAME, REJECTED_DIRNAME
 
 
 def plan(conn, root: Path) -> list[dict]:
-    """Files that would be moved: role 'move', still present at their original path."""
+    """Files that would be moved: role 'move', still present at their original path.
+
+    Where each goes says who decided: a file the user set aside by hand goes to
+    _rejected, one the scan picked (a duplicate or the weaker of similar shots)
+    goes to _dupes. The two can then be looked through, and emptied, separately."""
     rows = conn.execute(
         "SELECT DISTINCT f.id, f.rel_path, f.size FROM group_members gm "
         "JOIN files f ON f.id = gm.file_id WHERE gm.role='move' ORDER BY f.rel_path"
     ).fetchall()
+    by_hand = {r["file_id"] for r in conn.execute("SELECT file_id FROM decisions WHERE role='move'")}
     return [{"id": r["id"], "rel_path": r["rel_path"], "size": r["size"] or 0,
-             "to": f"{DUPES_DIRNAME}/{r['rel_path']}"}
+             "by_hand": r["id"] in by_hand,
+             "to": f"{REJECTED_DIRNAME if r['id'] in by_hand else DUPES_DIRNAME}/{r['rel_path']}"}
             for r in rows if (root / r["rel_path"]).is_file()]
 
 
@@ -30,11 +36,11 @@ def undecided_count(conn) -> int:
 def apply(conn, root: Path, progress=None) -> dict:
     todo = plan(conn, root)
     batch = time.time()
-    moved = skipped = 0
+    moved = skipped = rejected = 0
     for i, m in enumerate(todo, 1):
         src, dst = root / m["rel_path"], root / m["to"]
         if dst.exists():
-            skipped += 1  # never overwrite something already in _dupes/
+            skipped += 1  # never overwrite something already set aside
         else:
             dst.parent.mkdir(parents=True, exist_ok=True)
             src.rename(dst)
@@ -44,9 +50,11 @@ def apply(conn, root: Path, progress=None) -> dict:
             )
             conn.commit()  # per file, so an interrupted run is still undoable
             moved += 1
+            rejected += m["by_hand"]
         if progress:
             progress(i, len(todo))
-    return {"moved": moved, "skipped": skipped, "bytes": sum(m["size"] for m in todo)}
+    return {"moved": moved, "skipped": skipped, "bytes": sum(m["size"] for m in todo),
+            "rejected": rejected, "dupes": moved - rejected}
 
 
 def undo(conn, root: Path, progress=None) -> dict:

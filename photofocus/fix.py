@@ -190,6 +190,30 @@ def _orphans(conn, root: Path) -> list[Path]:
     return found
 
 
+def _stale_videos(conn, root: Path) -> list[Path]:
+    """Copies in _fixed of videos that are set aside but still in the index (the
+    folder has not been scanned since). Photos are tracked in `fixes`; a video is
+    copied as it is and has no record there, so it is found by its name. Only an
+    exact copy goes: the same size as the video, wherever that now is."""
+    found = []
+    for r in conn.execute(
+            "SELECT DISTINCT f.rel_path FROM files f JOIN group_members gm ON gm.file_id=f.id "
+            "WHERE f.kind='video' AND gm.role='move'"):
+        dest = root / FIXED_DIRNAME / r["rel_path"]
+        if not dest.is_file():
+            continue
+        moved = conn.execute("SELECT to_path FROM moves WHERE from_path=? ORDER BY id DESC",
+                             (r["rel_path"],)).fetchone()
+        for src in (root / r["rel_path"], root / moved["to_path"] if moved else None):
+            try:
+                if src is not None and src.is_file() and src.stat().st_size == dest.stat().st_size:
+                    found.append(dest)
+                    break
+            except OSError:
+                pass
+    return found
+
+
 def pending(conn, root: Path | None = None) -> int:
     """How many copies in _fixed are missing or out of date: kept photos not
     written yet, photos adjusted or given another RAW source since they were
@@ -212,7 +236,7 @@ def pending(conn, root: Path | None = None) -> int:
                                       or (source == "develop" and how != "")):
             n += 1
     n += sum(1 for fid in written if fid not in kept)
-    return n + (len(_orphans(conn, root)) if root is not None else 0)
+    return n + (len(_orphans(conn, root)) + len(_stale_videos(conn, root)) if root is not None else 0)
 
 
 def _mark_sources(root: Path, items: list[dict], source: str | None = None) -> list[dict]:
@@ -955,7 +979,7 @@ def run(conn, root: Path, strength: float = AWB_STRENGTH, force: bool = False,
         conn.execute("DELETE FROM fixes WHERE file_id=?", (r["file_id"],))
         stats["stale_removed"] += 1
     conn.commit()
-    for p in _orphans(conn, root):
+    for p in _orphans(conn, root) + _stale_videos(conn, root):
         try:
             p.unlink()
             stats["stale_removed"] += 1

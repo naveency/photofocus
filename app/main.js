@@ -10,6 +10,7 @@ const { spawn } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const updates = require('./updates');
 
 const repo = path.resolve(__dirname, '..');
 const token = crypto.randomBytes(24).toString('hex');
@@ -102,6 +103,7 @@ function createWindow() {
     backgroundColor: '#15171a',
     autoHideMenuBar: true,
     title: 'Photo Focus',
+    icon: path.join(__dirname, 'resources', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       // A session that lives in memory only: no cache of thumbnails or anything
@@ -135,6 +137,10 @@ ipcMain.handle('config', () => ({
   port, token, version: app.getVersion(),
   openFolder: folderArgument() && path.resolve(folderArgument()),
 }));
+
+// Updates: 'get' reads the state; 'check', 'download', 'install', 'auto-on' and
+// 'auto-off' act on it. Changes are pushed to the window as 'update-state'.
+ipcMain.handle('update', (_e, action) => updates.act(String(action || 'get')));
 
 ipcMain.handle('pick-folder', async (_e, title) => {
   const res = await dialog.showOpenDialog(win, {
@@ -204,6 +210,7 @@ app.whenReady().then(async () => {
     return;
   }
   createWindow();
+  updates.start((state) => { if (win && !win.isDestroyed()) win.webContents.send('update-state', state); });
   if (process.env.PHOTOFOCUS_SHOTS) {
     win.webContents.on('console-message', (e) => console.log('[page]', e.message));
     win.webContents.once('did-finish-load', runShots);

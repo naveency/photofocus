@@ -21,6 +21,13 @@ const repo = path.resolve(__dirname, '..');
 const win = process.platform === 'win32';
 const stage = path.join(__dirname, 'build', 'engine');
 
+// The tar that comes with Windows reads zip files; the one from Git does not
+// and takes "C:" for a remote computer, so it is named in full.
+function winTar() {
+  const own = path.join(process.env.SystemRoot || 'C:\Windows', 'System32', 'tar.exe');
+  return fs.existsSync(own) ? own : 'tar';
+}
+
 function fail(message) {
   console.error(`\nBuild stopped: ${message}`);
   process.exit(1);
@@ -77,7 +84,83 @@ function home() {
     : path.join(os.homedir(), '.photofocus');
 }
 
-function main() {
+// ffmpeg for the installer: the LGPL build published by the FFmpeg-Builds
+// project, with the libraries it needs beside it. The ffmpeg on this computer's
+// PATH is not used: it may be a build that cannot be passed on, or one whose
+// program file does not run without the rest of its folder.
+const FFMPEG_ASSET = /^ffmpeg-n[\d.]+-latest-win64-lgpl-shared-[\d.]+\.zip$/;
+
+async function bundleFfmpeg(dest) {
+  const api = await fetch('https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest',
+    { headers: { 'User-Agent': 'photofocus-build', Accept: 'application/vnd.github+json' } });
+  if (!api.ok) fail(`could not list the ffmpeg builds (HTTP ${api.status}).`);
+  const assets = (await api.json()).assets.filter((a) => FFMPEG_ASSET.test(a.name));
+  // The newest release line: n9.1 before n8.1.
+  const num = (a) => a.name.match(/-n([\d.]+)-/)[1].split('.').map(Number);
+  assets.sort((a, b) => { const x = num(a), y = num(b); return (y[0] - x[0]) || ((y[1] || 0) - (x[1] || 0)); });
+  const asset = assets[0];
+  if (!asset || !/^sha256:/.test(asset.digest || '')) fail('no ffmpeg build with a checksum was found.');
+  const sha = asset.digest.slice(7);
+
+  const cache = path.join(home(), 'build-cache');
+  fs.mkdirSync(cache, { recursive: true });
+  const zip = path.join(cache, `${sha.slice(0, 16)}-${asset.name}`);
+  const sum = (file) => require('crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  if (!fs.existsSync(zip) || sum(zip) !== sha) {
+    console.log(`   downloading ${asset.name} (${Math.round(asset.size / 1e6)} MB)`);
+    const res = await fetch(asset.browser_download_url, { headers: { 'User-Agent': 'photofocus-build' } });
+    if (!res.ok) fail(`could not download ffmpeg (HTTP ${res.status}).`);
+    fs.writeFileSync(zip, Buffer.from(await res.arrayBuffer()));
+    if (sum(zip) !== sha) { fs.unlinkSync(zip); fail('the ffmpeg download does not match its checksum.'); }
+  }
+  const out = path.join(cache, 'ffmpeg-unpacked');
+  fs.rmSync(out, { recursive: true, force: true });
+  fs.mkdirSync(out);
+  run(winTar(), ['-xf', zip, '-C', out]);   // Windows ships a tar that reads zip files
+  const exe = find(out, 'ffmpeg.exe');
+  if (!exe) fail('the ffmpeg download did not contain ffmpeg.exe.');
+  const bin = path.dirname(exe);
+  fs.mkdirSync(dest, { recursive: true });
+  for (const n of fs.readdirSync(bin)) {
+    if (n === 'ffmpeg.exe' || /\.dll$/i.test(n)) fs.copyFileSync(path.join(bin, n), path.join(dest, n));
+  }
+  const licence = find(out, 'LICENSE.txt');
+  if (licence) fs.copyFileSync(licence, path.join(dest, 'LICENSE.txt'));
+  fs.rmSync(out, { recursive: true, force: true });
+  return asset.name.replace(/\.zip$/, '');
+}
+
+// What is inside the installer besides photofocus itself, and under which terms.
+function notices(ffmpegVersion, exiftoolDir) {
+  return [
+    'Photo Focus is released under the MIT licence (see LICENSE).',
+    '',
+    'The installed app also contains these separate programs and libraries, each',
+    'under its own licence. They are run as they are, unmodified.',
+    '',
+    `ffmpeg (${ffmpegVersion})`,
+    '  GNU Lesser General Public License 3. Built by the FFmpeg-Builds project:',
+    '  https://github.com/BtbN/FFmpeg-Builds   Source: https://ffmpeg.org/',
+    '  Licence text: engine/tools/ffmpeg/LICENSE.txt',
+    '',
+    `ExifTool (${path.basename(exiftoolDir)}) by Phil Harvey`,
+    '  Same terms as Perl: the Artistic License or the GNU General Public License.',
+    '  https://exiftool.org/',
+    '',
+    'Python and the Python libraries (Pillow, pillow-heif, ImageHash, NumPy, rawpy',
+    'with LibRaw, OpenCV, MediaPipe, tqdm and what they depend on)',
+    '  Each library\'s licence is in its folder under',
+    '  engine/python/Lib/site-packages/<name>.dist-info/',
+    '',
+    'Face models: YuNet (OpenCV Zoo, MIT) and the MediaPipe face landmarker (Apache 2.0).',
+    '',
+    'Electron and Chromium: see LICENSE.electron.txt and LICENSES.chromium.html',
+    'in the app\'s folder.',
+    '',
+  ].join('\r\n');
+}
+
+async function main() {
   if (!win) fail('only the Windows installer is built so far.');
   const mb = (n) => `${Math.round(n / 1e6)} MB`;
 
@@ -115,8 +198,7 @@ function main() {
   const exif = find(path.join(home(), 'tools'), 'exiftool.exe');
   if (!exif) fail('exiftool was not found. Run  node app/setup.js  first.');
   fs.cpSync(path.dirname(exif), path.join(tools, 'exiftool'), { recursive: true });
-  const ffmpeg = capture('where', ['ffmpeg']).split(/\r?\n/)[0];
-  fs.copyFileSync(ffmpeg, path.join(tools, 'ffmpeg.exe'));
+  const ffmpegVersion = await bundleFfmpeg(path.join(tools, 'ffmpeg'));
   console.log(`   ${mb(size(tools))}`);
 
   // 3. The face models.
@@ -128,6 +210,9 @@ function main() {
   if (found.length < 2) fail(`the face models were not found in ${cache}. Run  node app/setup.js  first.`);
   for (const n of found) fs.copyFileSync(path.join(cache, n), path.join(models, n));
 
+  fs.copyFileSync(path.join(repo, 'LICENSE'), path.join(stage, 'LICENSE'));
+  fs.writeFileSync(path.join(stage, 'THIRD-PARTY-NOTICES.txt'), notices(ffmpegVersion, path.dirname(exif)));
+
   // 4. The engine must work from the staged copy alone.
   console.log('== check');
   run(python, ['-m', 'photofocus', 'doctor'], {
@@ -138,8 +223,9 @@ function main() {
   console.log('== installer');
   run('npx', ['electron-builder', '--win', 'nsis', '--publish', 'never'], { cwd: __dirname });
   const dist = path.join(__dirname, 'dist');
-  const setup = fs.readdirSync(dist).find((n) => /Setup.*\.exe$/.test(n));
+  const version = require('./package.json').version;
+  const setup = fs.readdirSync(dist).find((n) => n === `PhotoFocus-Setup-${version}.exe`);
   console.log(`\nBuilt ${path.join(dist, setup || '')} (${setup ? mb(fs.statSync(path.join(dist, setup)).size) : 'missing'}).`);
 }
 
-main();
+main().catch((e) => fail(e.message));

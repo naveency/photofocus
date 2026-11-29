@@ -1,4 +1,5 @@
-"""The files set aside in <root>/_dupes: what is there, a picture of each, and
+"""The files set aside in <root>/_dupes (by the scan) and <root>/_rejected (by
+the user): what is there, a picture of each, and
 putting chosen ones back.
 
 Once a file is moved and the folder scanned again the index no longer lists it;
@@ -16,7 +17,7 @@ from photofocus.db import DB_DIRNAME
 
 
 def listing(conn, root: Path) -> list[dict]:
-    """Every file still in _dupes that a move put there, newest move first."""
+    """Every file still set aside that a move put there, newest move first."""
     out = []
     for r in conn.execute("SELECT id, from_path, to_path, applied_at FROM moves "
                           "ORDER BY applied_at DESC, from_path"):
@@ -24,6 +25,8 @@ def listing(conn, root: Path) -> list[dict]:
         if not p.is_file():
             continue
         out.append({"id": r["id"], "name": PurePosixPath(r["from_path"]).name,
+                    # which of the two folders it is in: "rejected" (by hand) or "dupes"
+                    "folder": "rejected" if r["to_path"].startswith(media.REJECTED_DIRNAME + "/") else "dupes",
                     "from": r["from_path"], "size": p.stat().st_size, "moved_at": r["applied_at"],
                     "kind": media.kind_for_ext(p.suffix.lower()) or "image",
                     "blocked": (root / r["from_path"]).exists()})

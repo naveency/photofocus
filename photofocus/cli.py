@@ -51,15 +51,20 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     for tool, ver_args in (("exiftool", ["-ver"]), ("ffmpeg", ["-version"])):
         path = shutil.which(tool)
         detail = ""
+        runs = False
         if path:
             try:
                 out = subprocess.run(
                     [path, *ver_args], capture_output=True, text=True, timeout=30
                 )
-                detail = out.stdout.splitlines()[0].strip() if out.stdout else path
+                # Present is not enough: a tool missing one of its own files
+                # is found on PATH and still cannot start.
+                runs = out.returncode == 0
+                detail = (out.stdout.splitlines()[0].strip() if out.stdout else path) if runs \
+                    else f"found at {path} but it does not start (exit code {out.returncode})"
             except Exception as e:  # noqa: BLE001
                 detail = f"present but errored: {e}"
-        ok &= _check(tool, path is not None, detail or "not found")
+        ok &= _check(tool, runs, detail or "not found")
 
     print("\nPython libraries:")
     for mod in ("PIL", "pillow_heif", "imagehash", "numpy", "rawpy", "cv2", "mediapipe"):
@@ -283,16 +288,18 @@ def cmd_apply(args: argparse.Namespace) -> int:
         print(f"note: {und} groups are still undecided and will be left alone (run `pick`).")
     if not args.confirm:
         for m in todo[:20]:
-            print(f"  would move  {m['rel_path']}")
+            print(f"  would move  {m['rel_path']}  ->  {m['to']}")
         if len(todo) > 20:
             print(f"  ... and {len(todo) - 20} more")
-        print(f"\nDry run: {len(todo)} files ({_human_bytes(total)}) would move to "
-              f"{root / DUPES_DIRNAME}. Re-run with --confirm to move them.")
+        mine = sum(1 for m in todo if m["by_hand"])
+        print(f"\nDry run: {len(todo)} files ({_human_bytes(total)}) would move inside {root}: "
+              f"{len(todo) - mine} to {DUPES_DIRNAME}, {mine} set aside by hand to _rejected. "
+              "Re-run with --confirm to move them.")
         conn.close()
         return 0
     st = apply.apply(conn, root, progress=_bar("move") if todo else None)
     conn.close()
-    print(f"Moved {st['moved']} files to {root / DUPES_DIRNAME}"
+    print(f"Moved {st['moved']} files: {st['dupes']} to {DUPES_DIRNAME}, {st['rejected']} to _rejected"
           + (f" ({st['skipped']} skipped: already present there)" if st["skipped"] else "")
           + ". `undo` reverses this.")
     return 0
@@ -355,17 +362,18 @@ def cmd_clean(args: argparse.Namespace) -> int:
     labels = {
         "cache": "cache   previews + thumbnails, rebuilt on demand",
         "dupes": "dupes   duplicates moved aside by `apply`",
+        "rejected": "rejected  photos set aside by hand, moved by `apply`",
         "index": "index   index, report, undo history (includes cache)",
         "fixed": "fixed   colour-corrected copies (never removed by clean)",
     }
     print(f"Left in {root} by photofocus:\n")
-    for key in ("cache", "dupes", "index", "fixed"):
+    for key in ("cache", "dupes", "rejected", "index", "fixed"):
         u = use[key]
         print(f"  {_human_bytes(u['bytes']):>10}  {u['files']:>6} files  {labels[key]}")
 
     parts = [p for p in clean.PARTS if args.all or getattr(args, p)]
     if not parts:
-        print("\nNothing selected. Choose --cache, --dupes, --index or --all "
+        print("\nNothing selected. Choose --cache, --dupes, --rejected, --index or --all "
               "(add --confirm to actually delete).")
         return 0
 
@@ -470,6 +478,8 @@ def build_parser() -> argparse.ArgumentParser:
     clean_p = with_root(sub.add_parser("clean", help="show / remove what the tool left in the folder (dry run by default)"))
     clean_p.add_argument("--cache", action="store_true", help="remove previews + thumbnails (always safe)")
     clean_p.add_argument("--dupes", action="store_true", help="permanently delete the _dupes folder")
+    clean_p.add_argument("--rejected", action="store_true",
+                         help="permanently delete the _rejected folder (photos set aside by hand)")
     clean_p.add_argument("--index", action="store_true", help="remove the index, report and undo history")
     clean_p.add_argument("--all", action="store_true", help="cache + dupes + index")
     clean_p.add_argument("--confirm", action="store_true", help="actually delete")

@@ -255,11 +255,32 @@ Not part of 1-6, still to do:
       models under `resources/engine`, installs per user with no administrator
       rights, and adds Start menu and desktop shortcuts. The packaged app was
       run with a bare PATH: it started its bundled Python, scanned a folder and
-      wrote copies. The installer itself was not run here. Still open: an app
-      icon (the default Electron one is used), code signing (Windows will warn
-      about an unknown publisher), macOS and Linux builds, and checking the
-      licence terms of the bundled ffmpeg build before giving the installer to
-      other people.
+      wrote copies. The installer itself was not run here. Later the same day:
+      an app icon (`app/resources`); the bundled ffmpeg replaced by an LGPL
+      build with its libraries (the first installer carried only `ffmpeg.exe`
+      of a build that needs its DLLs, so videos had no preview on another
+      computer; `doctor` now fails a tool that is found but does not start);
+      `THIRD-PARTY-NOTICES.txt` in the installer. Installer is now 316 MB.
+      Still open: code signing (Windows warns about an unknown publisher) and
+      macOS and Linux builds.
+- [x] **Two set-aside folders.** Done 2026-11-28: what the scan picks goes to
+      `_dupes`, what the user sets aside by hand goes to `_rejected`; each has
+      its own list, "Put back" and "Delete permanently". Copies of set-aside
+      videos are now taken out of `_fixed` too.
+- [x] **Review tab** (was Duplicates), with the filters in two rows: what is in
+      the folder to review, and what has already been moved out.
+- [x] **Details panel.** All of a file's metadata, read with exiftool when
+      asked, beside the large viewer (key I) and under a photo in the boxes.
+      Not yet in the colour editor.
+- [x] **Close a folder** from the sidebar.
+- [x] **Updates.** Done 2026-11-28: `node app/release.js <version>` sets the
+      version, builds and publishes a GitHub release; the installed app checks
+      it at start (electron-updater), offers a newer version in the sidebar and
+      the About box, downloads on request and installs on restart. The check
+      can be switched off in the About box (kept in the app's own
+      `settings.json`, which holds nothing about photo folders). Tested against
+      a local feed up to "available"; download and install are untested until
+      there are two real releases.
 - [ ] **Try macOS and Linux.** Same code and setup script, but only Windows has
       been run so far.
 - [ ] **AI adjudication (`decide`).** Deferred by decision on 2026-11-28: to be

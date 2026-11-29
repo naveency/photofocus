@@ -166,6 +166,115 @@ def api_aside(q, body):
         conn.close()
 
 
+# What the Details panel shows first, in this order: a label and the tags that
+# may carry it (the first one present is used).
+_INFO_MAIN = [
+    ("Taken", ["EXIF:DateTimeOriginal", "QuickTime:CreateDate", "EXIF:CreateDate"]),
+    ("Camera", ["EXIF:Model", "QuickTime:Model", "MakerNotes:CanonModelID"]),
+    ("Lens", ["Composite:LensID", "EXIF:LensModel", "MakerNotes:LensModel", "MakerNotes:LensType"]),
+    ("Focal length", ["EXIF:FocalLength"]),
+    ("Shutter", ["EXIF:ExposureTime", "Composite:ShutterSpeed"]),
+    ("Aperture", ["EXIF:FNumber", "Composite:Aperture"]),
+    ("ISO", ["EXIF:ISO", "Composite:ISO"]),
+    ("Exposure compensation", ["EXIF:ExposureCompensation"]),
+    ("Exposure mode", ["EXIF:ExposureProgram", "MakerNotes:EasyMode"]),
+    ("Metering", ["EXIF:MeteringMode"]),
+    ("White balance", ["MakerNotes:WhiteBalance", "EXIF:WhiteBalance"]),
+    ("Colour temperature", ["MakerNotes:ColorTemperature"]),
+    ("Picture style", ["MakerNotes:PictureStyle"]),
+    ("Flash", ["EXIF:Flash"]),
+    ("Focus mode", ["MakerNotes:FocusMode"]),
+    ("Drive mode", ["MakerNotes:ContinuousDrive"]),
+    ("Size", ["Composite:ImageSize"]),
+    ("Megapixels", ["Composite:Megapixels"]),
+    ("Duration", ["QuickTime:Duration", "Composite:Duration"]),
+    ("Frame rate", ["QuickTime:VideoFrameRate"]),
+    ("Colour space", ["EXIF:ColorSpace"]),
+    ("Orientation", ["EXIF:Orientation"]),
+    ("Location", ["Composite:GPSPosition"]),
+    ("Altitude", ["Composite:GPSAltitude"]),
+    ("Taken by", ["EXIF:Artist", "EXIF:OwnerName", "MakerNotes:OwnerName"]),
+    ("Copyright", ["EXIF:Copyright"]),
+    ("Camera serial number", ["EXIF:SerialNumber", "MakerNotes:SerialNumber"]),
+    ("File type", ["File:FileType"]),
+    ("File size", ["File:FileSize"]),
+    ("File changed", ["File:FileModifyDate"]),
+]
+_INFO_GROUPS = {"EXIF": "Camera settings (EXIF)", "MakerNotes": "Camera maker's notes",
+                "Composite": "Worked out from the others", "File": "File", "QuickTime": "Video (QuickTime)",
+                "XMP": "XMP", "IPTC": "IPTC", "ICC_Profile": "Colour profile", "JFIF": "JFIF", "MPF": "MPF"}
+
+
+def api_info(q, body):
+    """Everything the file says about itself, read from the file when asked:
+    the main facts first, then every tag by group. `id` is a file in the index,
+    `move` a file in _dupes."""
+    import re
+
+    root = _root(q.get("root"))
+    conn = _connect(root)
+    try:
+        if q.get("move"):
+            row = conn.execute("SELECT from_path, to_path FROM moves WHERE id=?", (int(q["move"]),)).fetchone()
+            if row is None:
+                raise ApiError(404, "that file is not in _dupes any more")
+            rel, path = row["from_path"], root / row["to_path"]
+        else:
+            row = conn.execute("SELECT rel_path FROM files WHERE id=?", (int(q.get("id") or 0),)).fetchone()
+            if row is None:
+                raise ApiError(404, "that file is not in the index")
+            rel, path = row["rel_path"], root / row["rel_path"]
+            if not path.is_file():   # moved aside since the scan
+                moved = conn.execute("SELECT to_path FROM moves WHERE from_path=? ORDER BY id DESC",
+                                     (rel,)).fetchone()
+                if moved is not None:
+                    path = root / moved["to_path"]
+    finally:
+        conn.close()
+    if not path.is_file():
+        raise ApiError(404, "the file is not where it was; scan the folder again")
+    res = runtime.exiftool(["-j", "-G", "-a", "-u", str(path)], text=True, timeout=60)
+    try:
+        tags = json.loads(res.stdout)[0]
+    except (ValueError, IndexError):
+        raise ApiError(500, "the file's details could not be read")
+
+    def shown(value) -> str | None:
+        text = ", ".join(str(v) for v in value) if isinstance(value, list) else str(value)
+        text = text.strip()
+        if not text or text.startswith("(Binary data") or len(text) > 600:
+            return None
+        return text
+
+    words = lambda name: re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", name)
+    # A CR3 is built like a video file and carries a "duration" of its own.
+    video = str(tags.get("File:MIMEType", "")).startswith("video/")
+    dated = re.compile(r"^(\d{4}):(\d{2}):(\d{2}) ")   # 2026:11:27 15:00 -> 2026-11-27 15:00
+    main = []
+    for label, names in _INFO_MAIN:
+        if label in ("Duration", "Frame rate") and not video:
+            continue
+        for n in names:
+            v = shown(tags[n]) if n in tags else None
+            if v:
+                main.append([label, dated.sub(r"\1-\2-\3 ", v)])
+                break
+    groups: dict[str, list] = {}
+    for key, value in tags.items():
+        group, _, name = key.partition(":")
+        if not name or group == "ExifTool" or name in ("Directory", "FileName", "FilePermissions"):
+            continue
+        v = shown(value)
+        if v is not None:
+            groups.setdefault(group, []).append([words(name), v])
+    order = list(_INFO_GROUPS)
+    return {
+        "name": rel, "where": path.relative_to(root).as_posix(), "main": main,
+        "groups": [{"name": _INFO_GROUPS.get(g, g), "tags": groups[g]}
+                   for g in sorted(groups, key=lambda g: (order.index(g) if g in order else len(order), g))],
+    }
+
+
 def _raw_choice(conn) -> dict:
     """How this folder's RAW files are turned into pictures, and whether the
     RawTherapee converter is there to be chosen."""
@@ -210,12 +319,17 @@ def api_summary(q, body):
         return {
             "indexed": True, "root": str(root), "summary": data["summary"],
             "settings": data["settings"], "usage": use,
-            "to_move": {"files": len(todo), "bytes": sum(m["size"] for m in todo)},
+            # by_hand of them go to _rejected, the rest to _dupes
+            "to_move": {"files": len(todo), "bytes": sum(m["size"] for m in todo),
+                        "by_hand": sum(1 for m in todo if m["by_hand"])},
             "undoable": undoable,
             "moved_aside": conn.execute("SELECT COUNT(*) FROM moves").fetchone()[0],
             "fixed": conn.execute("SELECT COUNT(*) FROM fixes").fetchone()[0],
             "organise_undoable": organise.undoable(conn),
-            "picks_by_hand": conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0],
+            # Picks still to act on: one whose photo is already in _dupes is finished.
+            "picks_by_hand": conn.execute(
+                "SELECT COUNT(*) FROM decisions d JOIN files f ON f.id = d.file_id "
+                "WHERE f.rel_path NOT IN (SELECT from_path FROM moves)").fetchone()[0],
             "adjusted": conn.execute("SELECT COUNT(*) FROM adjust").fetchone()[0],
             "raw": _raw_choice(conn),
             "to_write": fix.pending(conn, root),
@@ -334,7 +448,8 @@ def api_all(q, body):
             })
         for a in aside.listing(conn, root):
             out.append({"move_id": a["id"], "rel_path": a["from"], "kind": a["kind"], "size": a["size"],
-                        "capture_time": None, "camera": None, "iso": None, "where": "dupes",
+                        "capture_time": None, "camera": None, "iso": None,
+                        "where": a["folder"],   # "dupes" or "rejected"
                         "grouped": True, "look": None, "by_hand": False, "adjusted": False,
                         "copy": None, "blocked": a["blocked"]})
         return {"photos": out}
@@ -429,7 +544,7 @@ def api_job_cancel(q, body):
     return job.view()
 
 
-GET = {"/api/aside": api_aside, "/api/all": api_all, "/api/import/plan": api_import_plan, "/api/status": api_status, "/api/library": api_library, "/api/summary": api_summary,
+GET = {"/api/aside": api_aside, "/api/info": api_info, "/api/all": api_all, "/api/import/plan": api_import_plan, "/api/status": api_status, "/api/library": api_library, "/api/summary": api_summary,
        "/api/groups": api_groups, "/api/photos": api_photos, "/api/job": api_job,
        "/api/organise/plan": api_organise_plan, "/api/across": api_across}
 POST = {"/api/library/add": api_library_add, "/api/library/remove": api_library_remove,
@@ -488,7 +603,7 @@ def _image(q) -> tuple[bytes, str]:
 def _original(q) -> Path:
     """The original of an indexed file (for playing videos). Looked up by id, so
     a request can never name a path of its own."""
-    from photofocus.media import DUPES_DIRNAME
+    from photofocus.media import DUPES_DIRNAME, REJECTED_DIRNAME
 
     root = _root(q.get("root"))
     conn = _connect(root)
@@ -499,7 +614,8 @@ def _original(q) -> Path:
         conn.close()
     if row is None:
         raise ApiError(404, "no such file")
-    for p in (root / row["rel_path"], root / DUPES_DIRNAME / row["rel_path"]):
+    for p in (root / row["rel_path"], root / DUPES_DIRNAME / row["rel_path"],
+              root / REJECTED_DIRNAME / row["rel_path"]):
         if p.is_file():
             return p
     raise ApiError(404, "the file is no longer there")

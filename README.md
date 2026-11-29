@@ -19,18 +19,28 @@ Formerly called photo-dedup. A folder indexed under that name is picked up as it
 is: its `.photo-dedup` index folder is renamed to `.photofocus` the first time
 the tool opens it.
 
-Nothing is ever deleted or overwritten by the pipeline. Duplicates are **moved** to
-a `_dupes/` subfolder (reversible with `undo`), and corrected photos are written to
+Nothing is ever deleted or overwritten by the pipeline. Set-aside files are **moved**
+into the folder's own subfolders (reversible with `undo`): `_dupes/` for what the
+scan picked (exact copies and the weaker of similar shots) and `_rejected/` for
+what you set aside by hand. Corrected photos are written to
 `_fixed/` next to the untouched originals. Everything runs locally; no photo leaves
 the machine.
 
 ## Install (Windows)
 
-Run `Photo Focus Setup <version>.exe`. It installs for the current user without
-administrator rights, adds "Photo Focus" to the Start menu and the desktop, and
-needs nothing else on the computer: Python, the libraries, exiftool, ffmpeg and
-the face models are inside it. The installer is not signed, so Windows asks for
-confirmation the first time ("More info", then "Run anyway").
+Download `PhotoFocus-Setup-<version>.exe` from the
+[latest release](https://github.com/naveency/photofocus/releases/latest) and run
+it. It installs for the current user without administrator rights, adds
+"Photo Focus" to the Start menu and the desktop, and needs nothing else on the
+computer: Python, the libraries, exiftool, ffmpeg and the face models are inside
+it. The installer is not signed, so Windows asks for confirmation the first time
+("More info", then "Run anyway").
+
+**Updates.** When it starts, the installed app asks GitHub whether a newer
+version has been released; nothing about the computer or its photos is sent. A
+newer version is offered in the sidebar and under "About Photo Focus": it is
+downloaded when you press Download and installed when the app restarts. The
+check can be switched off in the same place.
 
 To build the installer from this repository, after the setup below:
 
@@ -38,7 +48,16 @@ To build the installer from this repository, after the setup below:
 node app/build.js
 ```
 
-It is written to `app/dist/`.
+It is written to `app/dist/`. To publish a version (set the version number,
+build, and create the GitHub release that installed copies update from):
+
+```
+node app/release.js 0.4.0
+```
+
+What the installer contains besides photofocus, and under which licences, is
+listed in `THIRD-PARTY-NOTICES.txt` inside the installed app's `resources/engine`
+folder. The ffmpeg in it is an LGPL build downloaded when the installer is built.
 
 ## Setup (to run from source)
 
@@ -71,9 +90,10 @@ given when starting the app: `photofocus-app.cmd "D:\Photos\birthday"`.
 folder, open that folder, do the work there. Three rules hold throughout:
 
 - Original files are never changed. They can be *moved* inside the folder
-  (duplicates to `_dupes/`, or into dated folders by Organise), and each of
-  those moves can be undone. The only way an original is ever deleted is the
-  explicit "Delete permanently" of `_dupes/`.
+  (duplicates to `_dupes/`, your own rejects to `_rejected/`, or into dated
+  folders by Organise), and each of those moves can be undone. The only way an
+  original is ever deleted is the explicit "Delete permanently" of `_dupes/`
+  or `_rejected/`.
 - Everything the tool produces or knows stays inside the folder: the index,
   your picks and adjustments and the undo history in `.photofocus/`, the
   corrected copies in `_fixed/`.
@@ -84,12 +104,12 @@ folder, open that folder, do the work there. Three rules hold throughout:
 
 | Tab | What you do there |
 |---|---|
-| Overview | Scan, see the counts and unusual camera settings, move duplicates to `_dupes` (and undo it), organise the kept photos into dated folders (and undo it), write the corrected copies. |
-| Duplicates | Every group as thumbnails. **Keep this** / **Set aside** changes a pick, **Keep all** says "these are not duplicates", **Back to automatic** forgets your changes in a group. Click a photo for the large viewer: arrows step through photos and groups, `K` keeps, `X` sets aside. |
+| Overview | Scan, see the counts and unusual camera settings, move the set-aside photos to `_dupes` and `_rejected` (and undo it), organise the kept photos into dated folders (and undo it), write the corrected copies. |
+| Review | Every group as thumbnails. **Keep this** / **Set aside** changes a pick, **Keep all** says "these are not duplicates", **Back to automatic** forgets your changes in a group. Click a photo for the large viewer: arrows step through photos and groups, `K` keeps, `X` sets aside. |
 | Colour | Every kept photo as its corrected copy will look. Click one to adjust it with a live preview: how much of the automatic white balance to use, warmth, tint, exposure, contrast and saturation. An adjustment can be applied to the photo's whole scene. |
 | Clean up | What the app has put in the folder, with buttons to remove the cache, the index, or (permanently) the duplicates. |
 
-The Duplicates tab also lists two kinds of group that are not duplicates within
+The Review tab also lists two kinds of group that are not duplicates within
 the folder:
 
 - **Worth a second look**: blurry photos, nearly black or blown-out frames,
@@ -140,7 +160,7 @@ The same engine without the window (`./photofocus.sh` on macOS and Linux):
 | `settings` | Report what the camera was set to and flag unusual settings (white balance off auto, monochrome picture style, exposure compensation, reduced JPEG size, ...). |
 | `pick` | Choose the best shot in every burst/retake group, then list what is worth a second look (blurry, black, blown out, screenshots, very short videos) without setting any of it aside. `--redo` chooses again. |
 | `report` | Write `report.html` and `manifest.json`. The report shows every group as thumbnails with the keeper marked; click a photo for a large viewer (arrow keys step through photos and groups, click to zoom). It displays JPEG copies, so HEIC and RAW photos are viewable in any browser. Next to every kept photo it shows a white-balance-corrected preview (purple border) of what `fix` would write, so you can judge the correction before running it; `--strength 0-1` sets the preview strength, `--no-wb` leaves the previews out. |
-| `apply` | Move non-keepers to `_dupes/`. Dry run unless `--confirm`. |
+| `apply` | Move non-keepers aside: the scan's picks to `_dupes/`, yours to `_rejected/`. Dry run unless `--confirm`. |
 | `undo` | Reverse the last `apply`. |
 | `fix` | Fill `_fixed/` with everything worth uploading: a colour-corrected copy of every kept photo (named `IMG_1234_wb.jpg`), an unchanged copy of photos that needed nothing, and the kept videos. `--strength 0-1` sets how far auto-white-balance photos are corrected (default 0.6); `--force` redoes photos already fixed; `--raw camera|engine|develop` chooses where a RAW's picture comes from (see below). |
 | `organise` | Move kept photos and videos into dated folders: `--layout year`, `year/month` (default) or `year/month/day`; `--rename` also puts the date and time in front of each name. A RAW, its JPEG and a Live Photo clip move together; files with no capture date, and files set aside as duplicates, stay put. Dry run unless `--confirm`; `--undo` puts the last run back. Copies already in `_fixed/` keep their old layout until `fix --force`. |
@@ -229,7 +249,8 @@ it at, so different photo sets never mix and nothing accumulates elsewhere.
 | Location | Contents | Remove with |
 |---|---|---|
 | `.photofocus/cache/` | reduced RAW previews, report thumbnails, viewer copies and white-balance previews | `clean --cache` (always safe, rebuilt on demand) |
-| `_dupes/` | duplicates moved aside by `apply` | `clean --dupes` (**permanent deletion**) |
+| `_dupes/` | duplicates and weaker shots the scan picked, moved aside by `apply` | `clean --dupes` (**permanent deletion**) |
+| `_rejected/` | photos you set aside by hand, moved aside by `apply` | `clean --rejected` (**permanent deletion**) |
 | `.photofocus/` | index, report, undo history | `clean --index` |
 | `_fixed/` | corrected photos, unchanged photos and videos, i.e. the result | never removed by `clean` |
 

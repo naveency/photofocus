@@ -7,7 +7,8 @@ from pathlib import Path
 from photofocus.db import DB_DIRNAME
 
 # Folder (relative to root) where `apply` moves duplicates. Never scanned.
-DUPES_DIRNAME = "_dupes"
+DUPES_DIRNAME = "_dupes"        # set aside by the scan: duplicates and worse takes
+REJECTED_DIRNAME = "_rejected"  # set aside by the user, by hand
 # Folder (relative to root) where `fix` writes colour-corrected copies. Never scanned.
 FIXED_DIRNAME = "_fixed"
 
@@ -31,7 +32,7 @@ VIDEO_EXTS = {
 }
 
 # Directories never descended into.
-_SKIP_DIRS = {DB_DIRNAME, ".photo-dedup", DUPES_DIRNAME, FIXED_DIRNAME, "@eaDir", ".thumbnails"}
+_SKIP_DIRS = {DB_DIRNAME, ".photo-dedup", DUPES_DIRNAME, REJECTED_DIRNAME, FIXED_DIRNAME, "@eaDir", ".thumbnails"}
 
 
 def kind_for_ext(ext: str) -> str | None:

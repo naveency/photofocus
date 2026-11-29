@@ -15,6 +15,13 @@ const repo = path.resolve(__dirname, '..');
 const win = process.platform === 'win32';
 const python = path.join(repo, '.venv', win ? 'Scripts' : 'bin', win ? 'python.exe' : 'python');
 
+// The tar that comes with Windows reads zip files; the one from Git does not
+// and takes "C:" for a remote computer, so it is named in full.
+function winTar() {
+  const own = path.join(process.env.SystemRoot || 'C:\Windows', 'System32', 'tar.exe');
+  return fs.existsSync(own) ? own : 'tar';
+}
+
 function fail(message) {
   console.error(`\nSetup stopped: ${message}`);
   process.exit(1);
@@ -64,7 +71,7 @@ async function installExiftoolWindows() {
   if (!res.ok) fail(`could not download exiftool (HTTP ${res.status}).`);
   const zip = path.join(tools, 'exiftool.zip');
   fs.writeFileSync(zip, Buffer.from(await res.arrayBuffer()));
-  run('tar', ['-xf', zip, '-C', tools]);   // Windows ships a tar that reads zip files
+  run(winTar(), ['-xf', zip, '-C', tools]);   // Windows ships a tar that reads zip files
   fs.unlinkSync(zip);
   // The download is named so that double-clicking it waits for a key; the plain name does not.
   const packed = find(tools, 'exiftool(-k).exe');
