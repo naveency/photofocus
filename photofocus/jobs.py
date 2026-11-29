@@ -95,10 +95,28 @@ def _cull(job: Job, conn, root: Path) -> None:
         names = {"blurry": "blurry", "dark": "nearly black", "bright": "blown out", "blank": "blank",
                  "screenshot": "screenshots", "short": "very short videos"}
         job.say("Worth a second look: " + ", ".join(f"{n} {names[k]}" for k, n in found.items()))
-    job.begin("Grouping shots of the same scene")
-    sc = scenes.rebuild(conn)   # after cull: it uses the colour figures measured there
+    # after cull: it uses the colour figures measured there
+    sc = scenes.rebuild(conn, root, progress=job.begin("Choosing the best shot of each scene"))
     if sc["groups"]:
-        job.say(f"{sc['groups']} groups of shots of the same scene ({sc['files']} files), nothing set aside")
+        job.say(f"{sc['groups']} groups of shots of the same scene ({sc['files']} files), "
+                + (f"{sc['moves']} set aside" if sc["moves"] else "nothing set aside"))
+
+
+def _scenes(job: Job, conn, root: Path, opts: dict) -> dict:
+    """Change how same-scene shots are grouped, or what is kept of each group,
+    and work the groups out again."""
+    from photofocus import db, overrides, scenes
+
+    for key, allowed in (("scene", scenes.CHOICES), ("scene_pick", scenes.PICKS)):
+        if key in opts:
+            if str(opts[key]) not in allowed:
+                raise Problem("That is not one of the choices.")
+            db.set_option(conn, key, str(opts[key]))
+    sc = scenes.rebuild(conn, root, progress=job.begin("Choosing the best shot of each scene"))
+    overrides.reapply(conn)
+    job.say(f"{sc['groups']} groups of shots of the same scene ({sc['files']} files), "
+            + (f"{sc['moves']} set aside" if sc["moves"] else "nothing set aside"))
+    return sc
 
 
 def _repick(job: Job, conn, root: Path, opts: dict) -> dict:
@@ -287,7 +305,7 @@ def _reset(job: Job, conn, root: Path, opts: dict) -> dict:
     return st
 
 
-ACTIONS = {"upload": _upload, "reset": _reset, "import": _import, "scan": _scan, "repick": _repick, "apply": _apply, "undo": _undo, "restore": _restore,
+ACTIONS = {"scenes": _scenes, "upload": _upload, "reset": _reset, "import": _import, "scan": _scan, "repick": _repick, "apply": _apply, "undo": _undo, "restore": _restore,
            "fix": _fix, "clean": _clean, "organise": _organise, "organise_undo": _organise_undo}
 
 _jobs: dict[str, Job] = {}

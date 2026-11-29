@@ -348,22 +348,19 @@ def _raw_choice(conn) -> dict:
 
 
 def api_option(q, body):
-    """Set a choice for this folder: the RAW source, whether the picks have been
-    reviewed, or how loosely shots of the same scene are grouped."""
-    from photofocus import db, fix, overrides, scenes
+    """Set a choice for this folder: the RAW source, or whether the picks have
+    been reviewed. (The same-scene choices are a job: faces may need reading.)"""
+    from photofocus import db, fix, scenes
 
     root = _root(body.get("root"))
     key, value = str(body.get("key")), str(body.get("value"))
-    allowed = {"raw_source": fix.RAW_SOURCES, "reviewed": ("0", "1"), "scene": scenes.CHOICES}
+    allowed = {"raw_source": fix.RAW_SOURCES, "reviewed": ("0", "1")}
     if value not in allowed.get(key, ()):
         raise ApiError(400, "unknown option")
     conn = _connect(root)
     try:
         db.set_option(conn, key, value)
         fix.forget(root)
-        if key == "scene":   # quick: the colours were measured by the scan
-            scenes.rebuild(conn)
-            overrides.reapply(conn)
         return {"raw": _raw_choice(conn), "scene": scenes.chosen(conn)}
     finally:
         conn.close()
@@ -402,7 +399,8 @@ def api_summary(q, body):
             "raw": _raw_choice(conn),
             "to_write": fix.pending(conn, root),
             "reset": reset.plan(conn, root),
-            "scene": scenes.chosen(conn),   # how loosely same-scene shots are grouped   # what "Reset this folder" would put back and remove
+            # how loosely same-scene shots are grouped, and what is kept of each group
+            "scene": scenes.chosen(conn), "scene_pick": scenes.chosen_pick(conn),
             "fixed_changed": conn.execute(
                 "SELECT COUNT(*) FROM fixes WHERE note NOT LIKE '%used as it is' "
                 "AND note NOT LIKE '%copied unchanged' AND note NOT LIKE '%colour left as shot'"

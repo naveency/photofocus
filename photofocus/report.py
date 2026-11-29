@@ -44,7 +44,7 @@ def collect(conn) -> dict:
     grows = conn.execute("SELECT id, kind, reason FROM groups ORDER BY kind, id").fetchall()
     for g in grows:
         members = conn.execute(
-            "SELECT f.id, f.rel_path, f.size, f.ext, f.kind, gm.role, "
+            "SELECT f.id, f.rel_path, f.size, f.ext, f.kind, gm.role, gm.score, "
             "       m.camera, m.capture_time, m.width, m.height, s.orientation, "
             "       q.faces, q.eyes_closed, q.eyes_unknown "
             "FROM group_members gm JOIN files f ON f.id = gm.file_id "
@@ -65,6 +65,8 @@ def collect(conn) -> dict:
                 "orientation": m["orientation"],
                 "faces": m["faces"], "eyes_closed": m["eyes_closed"],
                 "eyes_unknown": m["eyes_unknown"],
+                # the shot suggested as the best of a same-scene group (scenes.py)
+                "best": g["kind"] == "scene" and m["score"] == 1.0,
             })
             if m["role"] == "move":
                 reclaimable += m["size"] or 0

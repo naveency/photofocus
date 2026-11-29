@@ -35,14 +35,19 @@ def _shot_key(rel_path: str) -> tuple[str, str]:
 
 
 def _load_group(conn, gid: int) -> list[dict]:
-    rows = conn.execute(
+    return load_files(conn, [r["file_id"] for r in conn.execute(
+        "SELECT file_id FROM group_members WHERE group_id = ?", (gid,))])
+
+
+def load_files(conn, ids: list[int]) -> list[dict]:
+    """The photos among these files, with what is needed to judge them."""
+    rows = [r for fid in ids for r in conn.execute(
         "SELECT f.id, f.rel_path, f.kind, f.size, m.width, m.height, m.capture_time, "
         "       h.phash, h.dhash, h.sharpness, s.orientation "
-        "FROM group_members gm JOIN files f ON f.id = gm.file_id "
+        "FROM files f "
         "LEFT JOIN meta m ON m.file_id = f.id LEFT JOIN hashes h ON h.file_id = f.id "
         "LEFT JOIN settings s ON s.file_id = f.id "
-        "WHERE gm.group_id = ? AND f.kind IN ('image','raw')", (gid,),
-    ).fetchall()
+        "WHERE f.id = ? AND f.kind IN ('image','raw')", (fid,))]
     return [{
         "id": r["id"], "rel_path": r["rel_path"], "kind": r["kind"], "size": r["size"] or 0,
         "res": (r["width"] or 0) * (r["height"] or 0),

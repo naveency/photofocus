@@ -517,7 +517,7 @@ const STEP_HELP = {
     ['What it does.', 'Reads every photo and video in this folder and its subfolders, then finds exact copies, shots that look alike (bursts, repeated poses) and RAW + JPEG pairs of the same shot.'],
     ['Picking the best shot.', 'In each group of similar photos one is chosen to keep: faces with open eyes count most, then sharpness. The rest are marked to set aside. Nothing is moved yet.'],
     ['Second-look suggestions.', 'Photos that look blurry, nearly black, blown out or blank (a lens cap, a pocket, a plain surface), screenshots and very short videos are pointed out. They are only suggestions and are never set aside for you.'],
-    ['Same-scene groups.', 'Shots of the same subject taken moments apart, such as a group asked to pose again or a car from several sides, are put together so you can choose among them. Nothing in these groups is set aside for you. How loosely they are matched is set on the Review tab.'],
+    ['Same-scene groups.', 'Shots of the same subject taken moments apart, such as a group asked to pose again or a car from several sides, are put together and the best one is suggested (eyes open, then sharpness). Unless you choose otherwise all of them are kept; on the Review tab you can have the scan keep only the best of each group, and set how loosely they are matched.'],
     ['What it changes.', 'Nothing of yours. It adds one hidden folder, .photofocus, holding the index and previews.'],
     ['When to scan again.', 'After adding photos to the folder or removing some. Picks you made yourself are kept.'],
   ],
@@ -955,6 +955,23 @@ const KIND_LABEL = {
   near: 'Similar shots', exact: 'Exact copies', raw_jpeg: 'RAW + JPEG', video: 'Similar videos',
   scene: 'Same scene', cross: 'Copies in another folder', cull: 'Worth a second look', manual: 'Set aside by you',
 };
+// Why a group exists, which is not the same thing for every kind: copies and
+// near-copies are duplicates; a same-scene group is different pictures of one
+// subject; the rest are single photos pointed out. Each has its own colour.
+const FAMILY = {
+  near: 'dupe', exact: 'dupe', raw_jpeg: 'dupe', video: 'dupe', cross: 'dupe',
+  scene: 'scene', cull: 'look', manual: 'hand',
+};
+const FAMILY_LABEL = {
+  dupe: ['Duplicates', 'The same picture more than once: copies, bursts, a RAW with its JPEG'],
+  scene: ['Same scene', 'Different pictures of the same subject, taken moments apart. These are not duplicates.'],
+  look: ['Second look', 'Single photos that may be mistakes. Nothing here resembles anything else.'],
+  hand: ['Your picks', 'Photos you set aside yourself'],
+};
+const familyMark = (category) => {
+  const f = FAMILY[category];
+  return f ? h('span', { class: `fam fam-${f}`, title: FAMILY_LABEL[f][1] }, FAMILY_LABEL[f][0]) : null;
+};
 // The second filter, shared by All photos and Review: photos, videos or both.
 const TYPES = [['all', 'Photos and videos'], ['photo', 'Photos'], ['video', 'Videos']];
 const isVideo = (x) => (x.kind || x.file_kind) === 'video';
@@ -989,7 +1006,9 @@ function shownGroups() {
 function viewDuplicates(view) {
   if (!S.groups) { view.replaceChildren(h('p', { class: 'muted' }, 'Loading…')); loadGroups(); return; }
   const chip = (key, label, n) => h('button', {
-    class: `chip${S.filter === key ? ' on' : ''}`, onclick: () => { S.filter = key; render(); },
+    class: `chip${S.filter === key ? ' on' : ''}${FAMILY[key] ? ` dot dot-${FAMILY[key]}` : ''}`,
+    title: FAMILY[key] ? FAMILY_LABEL[FAMILY[key]][1] : '',
+    onclick: () => { S.filter = key; render(); },
   }, n ? `${label} (${n})` : label);
   // Two rows, because they are two different things. The first is what is still
   // in the folder and can be decided: "All" is all of that, and the chips after
@@ -1041,20 +1060,22 @@ function viewDuplicates(view) {
   if (open) { viewAside(view, bar, note, open.files, open.folder); return; }
   // How loosely shots of the same scene are grouped: a choice for this folder.
   const sceneLevel = S.summary.scene || 'careful';
-  const scene = h('select', {
-    title: 'Groups shots of the same subject taken moments apart, such as repeated poses. Nothing in these groups is set aside for you.',
-    onchange: async (e) => {
-      if (busy()) { toast('Wait for the current job to finish, or stop it.'); e.target.value = sceneLevel; return; }
-      try {
-        S.summary.scene = (await api('/api/option', { root: S.root, key: 'scene', value: e.target.value })).scene;
-        S.groups = S.all = null;
-        if (S.filter === 'scene') S.filter = 'all';
-        await refresh();
-      } catch (err) { toast(err.message); }
+  // Either choice works the groups out again, which is a job: faces may need reading.
+  const sceneChoice = (key, now, title, options) => h('select', {
+    title,
+    onchange: (e) => {
+      if (busy()) { toast('Wait for the current job to finish, or stop it.'); e.target.value = now; return; }
+      if (S.filter === 'scene') S.filter = 'all';
+      startJob('scenes', { [key]: e.target.value });
     },
-  }, [['off', 'Same-scene groups: off'], ['careful', 'Same-scene groups: careful'], ['wide', 'Same-scene groups: wide']]
-    .map(([v, label]) => h('option', { value: v, selected: v === sceneLevel }, label)));
-  note.append(scene, h('span', { class: 'muted small-text' },
+  }, options.map(([v, label]) => h('option', { value: v, selected: v === now }, label)));
+  const scene = sceneChoice('scene', sceneLevel,
+    'Groups shots of the same subject taken moments apart, such as repeated poses.',
+    [['off', 'Same-scene groups: off'], ['careful', 'Same-scene groups: careful'], ['wide', 'Same-scene groups: wide']]);
+  const scenePick = sceneLevel === 'off' ? null : sceneChoice('scene_pick', S.summary.scene_pick || 'all',
+    'What the scan does with a same-scene group. The best shot is the one with the most eyes open, then the sharpest.',
+    [['all', 'In each: keep all, suggest the best'], ['best', 'In each: keep only the best']]);
+  note.append(scene, scenePick, h('span', { class: 'muted small-text' },
     'Click a photo to view it large. Green is kept, red is set aside. Use the buttons to change a pick.'));
 
   const list = h('div', {});
@@ -1140,10 +1161,19 @@ function groupEl(g, groups) {
   const kept = g.members.filter((m) => m.role !== 'move').length;
   const aside = g.members.length - kept;
   const canChange = g.members.filter((m) => !m.moved);
-  const el = h('section', { class: `group${kept ? '' : ' nokeep'}` },
+  // In a same-scene group nothing may be set aside yet: offer the suggestion.
+  const others = g.category === 'scene' && g.members.some((m) => m.best)
+    ? canChange.filter((m) => !m.best && m.role !== 'move') : [];
+  const el = h('section', { class: `group edge-${FAMILY[g.category] || 'none'}${kept ? '' : ' nokeep'}` },
     h('div', { class: 'group-head' },
-      h('h3', {}, `${KIND_LABEL[g.category] || g.category} · ${plural(g.members.length, 'file')} · ${aside} set aside`),
+      familyMark(g.category),
+      // the mark already says "Same scene"; the other kinds have a name of their own within their family
+      h('h3', {}, `${g.category === 'scene' ? '' : `${KIND_LABEL[g.category] || g.category} · `}${plural(g.members.length, 'file')} · ${aside} set aside`),
       h('span', { class: 'reason grow' }, kept ? (g.reason || '') : 'Nothing is kept from this group.'),
+      others.length ? h('button', {
+        class: 'btn small', title: 'Set aside every shot of this scene except the suggested best',
+        onclick: () => setRole(g, others, 'move'),
+      }, 'Keep only the best') : null,
       aside && canChange.length ? h('button', {
         class: 'btn small', title: 'These are not duplicates: keep every file',
         onclick: () => setRole(g, canChange.filter((m) => m.role === 'move'), 'keeper'),
@@ -1168,6 +1198,7 @@ function photoEl(g, m, groups) {
     h('div', { class: 'row' },
       h('span', { class: `tag ${m.role}` }, m.moved ? 'Moved aside' : ROLE_LABEL[m.role] || m.role),
       m.by_hand ? h('span', { class: 'tag hand', title: 'You chose this' }, 'by you') : null,
+      m.best ? h('span', { class: 'tag best', title: 'Suggested as the best shot of this scene: most eyes open, then sharpest' }, 'best') : null,
       m.file_kind === 'video' ? h('span', { class: 'tag plain' }, 'video') : null),
     h('div', { class: 'name' }, m.rel_path),
     h('div', { class: 'muted' }, `${dims}${bytes(m.size)}`),
@@ -1228,6 +1259,7 @@ function renderViewer() {
   }
   const dims = m.width && m.height ? ` · ${m.width}×${m.height}` : '';
   $('viewer-cap').replaceChildren(
+    familyMark(g.category), ' ',
     h('b', {}, `Group ${V.gi + 1} of ${V.groups.length}`), ` · ${V.mi + 1} of ${g.members.length} · `,
     h('span', { class: `tag ${m.role}` }, m.moved ? 'Moved aside' : ROLE_LABEL[m.role] || m.role),
     ` ${m.rel_path}${dims} · ${bytes(m.size)} `, eyesText(m) || '');

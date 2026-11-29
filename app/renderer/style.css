@@ -164,6 +164,20 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
   background: var(--panel); color: var(--text); cursor: pointer; }
 .chip.on { background: var(--text); color: var(--bg); border-color: var(--text); }
 .group { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: .8rem 1rem; margin-bottom: .9rem; }
+/* why a group exists: duplicates, same scene, second look, your picks */
+:root { --fam-dupe: #b45309; --fam-scene: #0e7c86; --fam-look: #6b7280; }
+@media (prefers-color-scheme: dark) { :root { --fam-dupe: #e0a94a; --fam-scene: #4cc2cc; --fam-look: #9aa3af; } }
+.group.edge-dupe { border-left: 4px solid var(--fam-dupe); }
+.group.edge-scene { border-left: 4px solid var(--fam-scene); }
+.group.edge-look { border-left: 4px solid var(--fam-look); }
+.group.edge-hand { border-left: 4px solid var(--hand); }
+.fam { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; white-space: nowrap;
+  padding: .1rem .45rem; border-radius: 4px; border: 1px solid currentColor; }
+.fam-dupe { color: var(--fam-dupe); } .fam-scene { color: var(--fam-scene); }
+.fam-look { color: var(--fam-look); } .fam-hand { color: var(--hand); }
+.chip.dot::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: .4rem; }
+.chip.dot-dupe::before { background: var(--fam-dupe); } .chip.dot-scene::before { background: var(--fam-scene); }
+.chip.dot-look::before { background: var(--fam-look); } .chip.dot-hand::before { background: var(--hand); }
 .group-head { display: flex; align-items: baseline; gap: .75rem; }
 .group-head h3 { margin: 0; font-size: 14px; }
 .group .reason { color: var(--muted); font-size: 12.5px; }
@@ -183,6 +197,7 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .tag.move { background: var(--move); }
 .tag.undecided { background: var(--undecided); }
 .tag.hand { background: var(--hand); }
+.tag.best { background: #2f7de1; color: #fff; }
 .tag.plain { background: var(--hover); color: var(--text); font-weight: 400; }
 @media (prefers-color-scheme: dark) { .tag { color: #111; } .tag.plain { color: var(--text); } }
 .bad { color: var(--move); font-weight: 600; }

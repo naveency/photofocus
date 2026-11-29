@@ -12,10 +12,17 @@ is the camera, the moment and the colours, so that is what is matched here:
 Comparing with the first shot as well keeps a group from drifting, one small
 step at a time, into a different scene.
 
-Because this is a looser kind of likeness, nothing is ever set aside here. Each
-run becomes a group of kind 'scene' whose members are all marked to keep; the
-app shows it next to the other groups and the user sets aside what they do not
-want. How loosely to match is a per-folder choice (`options.scene`)."""
+Each run becomes a group of kind 'scene'. The best shot of the run is chosen
+the way the near-duplicate stage chooses (eyes open, then sharpness; pick.py)
+and marked with score 1. What happens to the others is a per-folder choice
+(`options.scene_pick`), because this is a looser kind of likeness and a run may
+be five poses that are all wanted:
+
+  all   (default) every shot is kept; the app shows which one is suggested and
+        offers to set the others aside
+  best  the scan keeps the suggested shot and sets the others aside
+
+How loosely to match is a per-folder choice too (`options.scene`)."""
 
 from __future__ import annotations
 
@@ -23,7 +30,7 @@ from datetime import datetime
 
 import numpy as np
 
-from photofocus import db
+from photofocus import db, pick
 
 # level: (overlap with the previous shot, overlap with the first, seconds between shots)
 LEVELS = {
@@ -32,12 +39,21 @@ LEVELS = {
 }
 DEFAULT = "careful"
 CHOICES = ("off", *LEVELS)
+PICKS = ("all", "best")
 _MAX = 40   # shots in one group; a longer run is split
 
 
 def chosen(conn) -> str:
     level = db.get_option(conn, "scene") or DEFAULT
     return level if level in CHOICES else DEFAULT
+
+
+def chosen_pick(conn) -> str:
+    how = db.get_option(conn, "scene_pick") or PICKS[0]
+    return how if how in PICKS else PICKS[0]
+
+
+_NO_FACES = {"faces": 0, "eyes_closed": 0, "eyes_unknown": 0, "face_sharp": None}
 
 
 def _epoch(capture_time) -> float | None:
@@ -70,13 +86,18 @@ def _span(seconds: float) -> str:
     return f"{round(seconds / 60)} minutes"
 
 
-def rebuild(conn) -> dict:
-    """Recompute the 'scene' groups. Returns {"groups": n, "files": n}."""
+def rebuild(conn, root=None, progress=None) -> dict:
+    """Recompute the 'scene' groups. Returns {"groups": n, "files": n, "moves": n}.
+
+    With `root` the faces of shots not looked at before are read, which is what
+    takes the time; without it a shot nobody has looked at is judged by its
+    sharpness alone."""
     conn.execute("DELETE FROM groups WHERE kind='scene'")
     level = chosen(conn)
     if level == "off":
         conn.commit()
-        return {"groups": 0, "files": 0}
+        return {"groups": 0, "files": 0, "moves": 0}
+    set_aside = chosen_pick(conn) == "best"
     near, first, window = LEVELS[level]
 
     aside = {r["file_id"] for r in conn.execute("SELECT file_id FROM group_members WHERE role='move'")}
@@ -109,20 +130,53 @@ def rebuild(conn) -> dict:
         cur = [s]
     runs.append(cur)
 
-    groups = files = 0
+    # A RAW and its camera JPEG are one shot: judged once, kept or set aside together.
+    found = []
     for run in runs:
         if len(run) < 2:
             continue
         shared = set.intersection(*(together.get(s["id"], set()) for s in run))
         if shared:
             continue   # all of them are one near-duplicate group already
-        reason = (f"Same scene: {len(run)} shots taken within {_span(run[-1]['t'] - run[0]['t'])} "
-                  "that look alike. Nothing is set aside for you.")
-        gid = conn.execute("INSERT INTO groups (kind, reason) VALUES ('scene', ?)", (reason,)).lastrowid
-        conn.executemany(
-            "INSERT INTO group_members (group_id, file_id, role, score) VALUES (?,?,'keeper',NULL)",
-            [(gid, s["id"]) for s in run])
-        groups += 1
-        files += len(run)
+        shots = pick._shots(pick.load_files(conn, [s["id"] for s in run]))
+        if len(shots) >= 2:
+            found.append((run, shots))
+
+    total, seen, scorer = sum(len(shots) for _, shots in found), 0, None
+    groups = files = moves = 0
+    try:
+        for run, shots in found:
+            for s in shots:
+                row = conn.execute("SELECT * FROM quality WHERE file_id=?", (s["rep"]["id"],)).fetchone()
+                if row is None and root is None:
+                    s["q"] = _NO_FACES
+                else:
+                    if row is None and scorer is None:
+                        from photofocus.faces import FaceScorer
+
+                        scorer = FaceScorer()
+                    s["q"] = pick._quality(conn, root, scorer, s["rep"])
+                seen += 1
+                if progress:
+                    progress(seen, total)
+            best, why = pick._choose(shots)
+            why = why.split(": ", 1)[1]   # "IMG_1 (eyes open on 3 of 3 faces)"
+            span = _span(run[-1]["t"] - run[0]["t"])
+            reason = (f"Same scene: {len(shots)} shots taken within {span} that look alike. "
+                      + (f"Kept the best, {why}; the others are set aside." if set_aside
+                         else f"Suggested best: {why}. Nothing is set aside for you."))
+            gid = conn.execute("INSERT INTO groups (kind, reason) VALUES ('scene', ?)", (reason,)).lastrowid
+            for s in shots:
+                role = "move" if set_aside and s is not best else "keeper"
+                for m in s["files"]:
+                    conn.execute("INSERT INTO group_members (group_id, file_id, role, score) VALUES (?,?,?,?)",
+                                 (gid, m["id"], role, 1.0 if s is best else 0.0))
+                    files += 1
+                    moves += role == "move"
+            groups += 1
+            conn.commit()
+    finally:
+        if scorer is not None:
+            scorer.close()
     conn.commit()
-    return {"groups": groups, "files": files}
+    return {"groups": groups, "files": files, "moves": moves}

@@ -263,7 +263,10 @@ Not part of 1-6, still to do:
 - [x] **Same-scene groups (looser matching).** Done 2026-11-28: shots by one
       camera moments apart with overlapping colour histograms become a group
       of kind `scene`, all kept (`scenes.py`). Per-folder level on the Review
-      tab: off, careful (default), wide.
+      tab: off, careful (default), wide. Since 2026-11-29 the best shot of
+      each group is chosen as in `pick.py` and marked; a second per-folder
+      choice (`scene_pick`) says whether the others are kept (default) or set
+      aside by the scan.
 - [x] **Blank frames.** Done 2026-11-28: a photo, or a video's middle frame,
       whose brightness hardly varies is suggested under "Worth a second look".
 - [x] **Photos / videos filter** as a second row on All photos and Review.
