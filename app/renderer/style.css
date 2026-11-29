@@ -89,6 +89,9 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   border-top: 1px solid var(--line); }
 .job-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bar { width: 260px; height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
+.empty-job { margin-top: 1.2rem; }
+.empty-bar { width: min(420px, 80%); margin: .6rem auto 0; }
+#page-fill { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
 #job-fill { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
 #jobbar.failed #job-fill { background: var(--move); }
 

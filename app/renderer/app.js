@@ -350,8 +350,13 @@ function render() {
       h('h1', {}, importing ? 'Importing from the card…' : 'Scanning…'),
       h('p', {}, importing
         ? 'Each file is copied, read back and compared with the card, and then the folder is scanned. ' +
-          'Progress is shown at the bottom. Leave the card in until it says the import is finished.'
-        : 'Progress is shown at the bottom. This page fills in when the scan is done.')));
+          'Leave the card in until it says the import is finished.'
+        : 'The photos and videos are being read, compared and the best shots picked. ' +
+          'Nothing in the folder is changed. This page fills in when the scan is done.'),
+      // The same progress as the bar at the bottom, kept in step by renderJob.
+      h('div', { class: 'empty-job' }, h('b', { id: 'page-stage' }), ' ', h('span', { id: 'page-count', class: 'muted' })),
+      h('div', { class: 'bar empty-bar' }, h('div', { id: 'page-fill' }))));
+    renderJob();
     return;
   }
   if (!S.summary.indexed && S.tab !== 'cleanup') {
@@ -389,6 +394,7 @@ async function startJob(action, options) {
   try {
     S.job = await api('/api/job', { root: S.root, action, options: options || {} });
   } catch (e) { toast(e.message); return; }
+  render();   // the page itself changes too: a folder being scanned no longer says "not scanned"
   pollJob();
 }
 
@@ -413,6 +419,11 @@ function renderJob() {
     $('job-stage').textContent = j.stage;
     $('job-count').textContent = j.total ? `${j.done} of ${j.total}` : '';
     $('job-fill').style.width = j.total ? `${Math.round(100 * j.done / j.total)}%` : '4%';
+    if ($('page-stage')) {   // the page of a folder being scanned for the first time shows it too
+      $('page-stage').textContent = j.stage;
+      $('page-count').textContent = $('job-count').textContent;
+      $('page-fill').style.width = $('job-fill').style.width;
+    }
   } else {
     $('job-stage').textContent = { done: 'Done.', failed: 'Failed.', cancelled: 'Stopped.' }[j.state] || j.state;
     $('job-count').textContent = j.error || j.log.slice(-3).join('  ·  ');
