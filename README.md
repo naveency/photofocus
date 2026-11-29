@@ -32,7 +32,7 @@ Download `PhotoFocus-Setup-<version>.exe` from the
 [latest release](https://github.com/naveency/photofocus/releases/latest) and run
 it. It installs for the current user without administrator rights, adds
 "Photo Focus" to the Start menu and the desktop, and needs nothing else on the
-computer: Python, the libraries, exiftool, ffmpeg and the face models are inside
+computer: Python, the libraries, exiftool, ffmpeg and the face and pose models are inside
 it. The installer is not signed, so Windows asks for confirmation the first time
 ("More info", then "Run anyway").
 
@@ -97,7 +97,7 @@ node app/setup.js
 ```
 
 It creates the Python environment in `.venv`, fetches exiftool on Windows,
-downloads the two face models, installs Electron, and finishes with a check
+downloads the face and pose models, installs Electron, and finishes with a check
 that everything is in place. It is safe to run again.
 
 Developed and tested on Windows. macOS and Linux use the same code and the same
@@ -163,7 +163,7 @@ in `_fixed`; `fix` rewrites just the photos adjusted since it last ran, and
 removes the copy of a photo you have set aside since.
 
 Outside photo folders the tool keeps only its own tools (exiftool on Windows,
-in `%LOCALAPPDATA%\photofocus`) and the face models (`~/.cache/photofocus-models`),
+in `%LOCALAPPDATA%\photofocus`) and the face and pose models (`~/.cache/photofocus-models`),
 nothing about your photos. The engine runs as a local process that listens on
 `127.0.0.1` only and accepts requests only from the app's own window. See
 [PLAN.md](PLAN.md) for what is planned next.
@@ -302,7 +302,7 @@ Environment variables, all optional:
 | `PHOTOFOCUS_RAW_SOURCE` | Where a RAW's picture comes from: `camera` (default, the full-size JPEG inside the RAW), `engine` (convert with RawTherapee) or `develop` (the plain built-in converter). |
 | `PHOTOFOCUS_RAWTHERAPEE` | Full path of `rawtherapee-cli`, when it is not found by itself. |
 | `PHOTOFOCUS_TOOLS` | Extra folders to search for exiftool and ffmpeg. |
-| `PHOTOFOCUS_MODELS` | Folder holding the face models, instead of `~/.cache/photofocus-models`. |
+| `PHOTOFOCUS_MODELS` | Folder holding the face and pose models, instead of `~/.cache/photofocus-models`. |
 | `PHOTOFOCUS_PYTHON` | The Python the app starts the engine with, instead of `.venv`. |
 
 ## Licence

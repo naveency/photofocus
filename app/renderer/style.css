@@ -124,7 +124,11 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .step.none .what, .step.later .what { opacity: .75; }
 .state { margin-left: .6rem; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
   color: var(--muted); }
-.state.next { color: var(--accent); }
+.state.next, .state.running { color: var(--accent); }
+.step.running { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.step.running .n { background: none; border: 3px solid var(--line); border-top-color: var(--accent); color: transparent;
+  animation: spin .8s linear infinite; }
+.step-job { display: flex; align-items: center; gap: .7rem; margin: .7rem 0 .1rem calc(28px + 1rem); font-size: 13px; }
 .state.done { color: var(--keep); }
 .next-banner { background: var(--panel); border: 1px solid var(--accent); border-left-width: 4px; border-radius: 10px;
   padding: .7rem 1rem; margin-bottom: .9rem; font-weight: 600; }

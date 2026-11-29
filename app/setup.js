@@ -100,7 +100,8 @@ async function main() {
       'Debian/Ubuntu: sudo apt install libimage-exiftool-perl) and run this again.');
   }
 
-  // 3. The face models used to pick the best shot, so picking works offline.
+  // 3. The face models used to pick the best shot and the pose model used to
+  //    level, so both work offline.
   console.log('== face models');
   run(python, ['-c', 'from photofocus import faces; [faces._model_path(n) for n in faces._MODELS]']);
 

@@ -31,6 +31,10 @@ _MODELS = {
     "face_landmarker.task":
         "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/"
         "float16/1/face_landmarker.task",
+    # Not a face model: reads how people stand, for leveling (stance.py).
+    "pose_landmarker_full.task":
+        "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/"
+        "float16/1/pose_landmarker_full.task",
 }
 
 

@@ -469,12 +469,13 @@ def api_role(q, body):
 
 def api_photos(q, body):
     """Every photo being kept, in scene order: what `fix` will write."""
-    from photofocus import adjust, fix
+    from photofocus import adjust, auto, fix
 
     root = _root(q.get("root"))
     conn = _connect(root)
     try:
         adjs = adjust.load(conn)
+        by_auto = auto.applied(conn)
         fixed = {r["file_id"]: r for r in conn.execute(
             "SELECT file_id, out_path, note, adj FROM fixes")}
         out = []
@@ -490,11 +491,13 @@ def api_photos(q, body):
                     "file_id": it["id"], "rel_path": it["rel_path"], "kind": it["kind"],
                     "capture_time": it["capture_time"], "camera": it["camera"],
                     "wb_mode": it["wb_mode"], "scene": n, "adj": adj,
+                    "auto": it["id"] in by_auto,   # still exactly what auto adjust set
                     "fixed": row["out_path"] if row is not None else None,
                     "fixed_note": row["note"] if row is not None else None,
                     "fixed_stale": stale,
                 })
-        return {"photos": out, "defaults": adjust.DEFAULT, "ranges": adjust.RANGES}
+        return {"photos": out, "defaults": adjust.DEFAULT, "ranges": adjust.RANGES,
+                "auto_undoable": len(by_auto)}
     finally:
         conn.close()
 
@@ -563,28 +566,33 @@ def api_level(q, body):
     """A suggested leveling angle for one kept photo, or null when the picture
     has nothing clear enough to level by. Nothing is stored: the app puts the
     angle into the photo's adjustment if the user accepts it."""
-    from photofocus import imaging, level
-    from photofocus.db import DB_DIRNAME
-    from PIL import Image
+    from photofocus import auto
 
     root = _root(q.get("root"))
     conn = _connect(root)
     try:
-        row = conn.execute(
-            "SELECT f.id, f.rel_path, f.kind, s.orientation FROM files f "
-            "LEFT JOIN settings s ON s.file_id=f.id WHERE f.id=?", (int(q.get("id") or 0),)).fetchone()
+        with _render_slots:
+            return {"angle": auto.angle(conn, root, int(q.get("id") or 0))}
     finally:
         conn.close()
-    if row is None or row["kind"] == "video":
-        raise ApiError(404, "no such photo")
-    with _render_slots:
-        rel = imaging.thumb_rel(root, row["id"], row["rel_path"], row["kind"], row["orientation"],
-                                edge=2048, folder="view")
-        if rel is None:
-            raise ApiError(404, "the photo could not be read")
-        with Image.open(root / DB_DIRNAME / rel) as im:
-            angle = level.suggest(im)
-    return {"angle": angle}
+
+
+def api_auto(q, body):
+    """Auto adjust for one kept photo: the exposure, contrast and leveling
+    angle worked out from the picture. Nothing is stored: the editor puts them
+    on its sliders, where they can be changed or undone."""
+    from photofocus import auto
+
+    root = _root(q.get("root"))
+    conn = _connect(root)
+    try:
+        with _render_slots:
+            found = auto.suggest(conn, root, int(q.get("id") or 0))
+    finally:
+        conn.close()
+    if found is None:
+        raise ApiError(404, "the photo could not be read")
+    return found
 
 
 def api_organise_plan(q, body):
@@ -662,7 +670,7 @@ def api_job_cancel(q, body):
     return job.view()
 
 
-GET = {"/api/level": api_level, "/api/destinations": api_destinations, "/api/aside": api_aside, "/api/info": api_info, "/api/all": api_all, "/api/import/plan": api_import_plan, "/api/status": api_status, "/api/library": api_library, "/api/summary": api_summary,
+GET = {"/api/level": api_level, "/api/auto": api_auto, "/api/destinations": api_destinations, "/api/aside": api_aside, "/api/info": api_info, "/api/all": api_all, "/api/import/plan": api_import_plan, "/api/status": api_status, "/api/library": api_library, "/api/summary": api_summary,
        "/api/groups": api_groups, "/api/photos": api_photos, "/api/job": api_job,
        "/api/organise/plan": api_organise_plan, "/api/across": api_across}
 POST = {"/api/destinations/save": api_destination_save, "/api/destinations/remove": api_destination_remove,

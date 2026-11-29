@@ -439,10 +439,14 @@ const busy = () => S.job && S.job.state === 'running';
 
 async function startJob(action, options) {
   if (busy()) { toast('Wait for the current job to finish, or stop it.'); return; }
+  // Shown at once, before the server answers: the click must be seen to have worked.
+  const before = S.job;
+  S.job = { id: null, root: S.root, action, state: 'running', stage: 'Starting…', done: 0, total: 0, log: [] };
+  render();   // the page itself changes too: a folder being scanned no longer says "not scanned"
+  renderJob();
   try {
     S.job = await api('/api/job', { root: S.root, action, options: options || {} });
-  } catch (e) { toast(e.message); return; }
-  render();   // the page itself changes too: a folder being scanned no longer says "not scanned"
+  } catch (e) { S.job = before; render(); renderJob(); toast(e.message); return; }
   pollJob();
 }
 
@@ -485,6 +489,7 @@ async function jobEnded() {
   S.editing = null;
   await loadLibrary().catch(() => {});
   if (S.job && S.job.root === S.root) await refresh();
+  else render();   // buttons held back while the job ran are let go
 }
 
 // ---------------------------------------------------------------- across folders
@@ -585,7 +590,7 @@ const STEP_HELP = {
     ['How colour is corrected.', 'White balance is judged for each photo and evened out across photos taken together, so a burst does not come out a different colour in each frame. Corrected photos get _wb at the end of their name.'],
     ['RAW: camera\'s own picture.', 'Uses the full-size picture the camera stores inside every RAW file. Fast, about a second a photo, with the camera\'s colour, noise reduction and lens correction. Right for most shoots.'],
     ['RAW: develop from sensor data.', 'Converts the RAW with RawTherapee in the background. Choose it when photos need a large exposure or colour change, or have blown highlights. About 6 seconds a photo and larger files. It applies to the whole folder.'],
-    ['Adjust colour.', 'Opens the Colour tab, where you can change any photo by hand: white balance amount, warmth, tint, exposure, contrast and saturation.'],
+    ['Adjust colour.', 'Opens the Colour tab, where you can change any photo by hand: white balance amount, warmth, tint, exposure, contrast, saturation and leveling. "Auto adjust" there sets exposure, contrast and leveling for one photo or for all of them, and can be undone.'],
     ['Running it again.', 'Only what changed is rewritten: photos you adjusted, a different RAW choice, or picks you changed. Copies of photos you have since set aside are removed from _fixed.'],
   ],
   6: [
@@ -595,6 +600,9 @@ const STEP_HELP = {
     ['What stays here.', 'Your originals, the set-aside photos in _dupes and _rejected and the copies in _fixed all remain in this folder until you remove them yourself.'],
   ],
 };
+
+// Which step of the overview each kind of job belongs to.
+const JOB_STEP = { auto: 5, auto_undo: 5, scan: 1, import: 1, apply: 3, undo: 3, organise: 4, organise_undo: 4, fix: 5, upload: 6 };
 
 function viewOverview(view) {
   const s = S.summary, sum = s.summary, kinds = sum.by_kind;
@@ -622,8 +630,13 @@ function viewOverview(view) {
   const next = toReview && (!s.reviewed || sum.undecided_groups > 0) ? 2
     : s.to_move.files > 0 ? 3
     : s.to_write > 0 ? 5 : 6;
-  const LABEL = { done: 'Done', next: 'Next', optional: 'Optional', none: 'Nothing to do', later: 'Later' };
+  const LABEL = { done: 'Done', next: 'Next', optional: 'Optional', none: 'Nothing to do', later: 'Later', running: 'Working…' };
+  // While a job runs, nothing else can start: its own step shows the progress
+  // and every button that would start a job is held back.
+  const held = busy();
+  const running = held && S.job.root === S.root ? JOB_STEP[S.job.action] || 0 : 0;
   const step = (n, state, title, text, ...acts) => {
+    if (n === running) state = 'running';
     const open = S.help.has(n);
     const toggle = () => { if (open) S.help.delete(n); else S.help.add(n); render(); };
     return h('div', { class: `step ${state}` },
@@ -636,11 +649,18 @@ function viewOverview(view) {
           h('button', { class: `help-btn${open ? ' on' : ''}`, 'aria-expanded': String(open), onclick: toggle },
             open ? 'Hide explanation' : 'What does this step do?')),
         h('div', { class: 'acts' }, acts)),
+      // The same progress as the bar at the bottom, kept in step by renderJob.
+      n === running ? h('div', { class: 'step-job' },
+        h('div', { class: 'bar' }, h('div', { id: 'page-fill' })),
+        h('b', { id: 'page-stage' }), h('span', { id: 'page-count', class: 'muted' })) : null,
       open ? h('div', { class: 'help' }, STEP_HELP[n].map(([head, body]) =>
         h('p', {}, h('b', {}, head), ' ', body))) : null);
   };
-  const act = (n, label, onclick, extra) => h('button',
-    { class: `btn${n === next ? ' primary' : ''}`, onclick, ...(extra || {}) }, label);
+  // `working` is what the button says while its own job runs: [job action, label].
+  const act = (n, label, onclick, extra, working) => h('button',
+    { class: `btn${n === next ? ' primary' : ''}`, onclick, ...(extra || {}),
+      disabled: !!(working && held) || !!(extra && extra.disabled) },
+    working && n === running && S.job.action === working[0] ? working[1] : label);
   const state = (n, done, fallback) => (n === next ? 'next' : done ? 'done' : fallback);
 
   const hand = s.picks_by_hand ? ` ${plural(s.picks_by_hand, 'pick')} changed by you.` : '';
@@ -648,7 +668,7 @@ function viewOverview(view) {
     step(1, 'done', 'Scan',
       `${plural(sum.total_files, 'file')} indexed and the best shot picked in each group of similar photos. ` +
       'Scan again after adding or removing photos; your own picks are kept.',
-      act(1, 'Scan again', () => startJob('scan'))),
+      act(1, 'Scan again', () => startJob('scan'), null, ['scan', 'Scanning…'])),
     step(2, state(2, s.reviewed && sum.groups > 0, sum.groups ? 'later' : 'none'), 'Review the picks',
       sum.groups
         ? `${plural(sum.groups, 'group')} of similar shots. Check which photo is kept in each, and change any you disagree with.${hand}` +
@@ -660,8 +680,8 @@ function viewOverview(view) {
         ? `${moveSplit(s.to_move)} (${bytes(s.to_move.bytes)}). Nothing is deleted, and it can be undone.`
         : (asideFiles ? `Moved aside: ${asideWhere}.` : 'Nothing to move.'),
       s.moved_aside ? h('button', { class: 'btn', onclick: () => { S.filter = inFolder('dupes').files ? 'aside' : 'rejected'; setTab('duplicates'); } }, 'See what was set aside') : null,
-      s.undoable ? h('button', { class: 'btn', onclick: undoMoves }, `Undo last move (${s.undoable})`) : null,
-      act(3, 'Move aside', applyMoves, { disabled: !s.to_move.files })),
+      s.undoable ? h('button', { class: 'btn', disabled: held, onclick: undoMoves }, `Undo last move (${s.undoable})`) : null,
+      act(3, 'Move aside', applyMoves, { disabled: !s.to_move.files }, ['apply', 'Moving…'])),
     organiseStep(step, s),
     step(5, state(5, s.fixed > 0 && !s.to_write, 'later'), 'Write corrected copies',
       (s.to_write
@@ -669,10 +689,10 @@ function viewOverview(view) {
         : (s.fixed ? `_fixed is up to date: ${s.fixed_changed} colour-corrected, ${s.fixed - s.fixed_changed} left as shot because they needed nothing` +
             `${count('video') ? `, plus ${plural(count('video'), 'video')} copied as ${count('video') === 1 ? 'it is' : 'they are'}` : ''}. ` : '')) +
       'Every kept photo and video gets a copy in _fixed; colour is corrected only where it needs it. ' +
-      (s.adjusted ? `${plural(s.adjusted, 'photo')} adjusted by hand.` : 'Adjust individual photos under Colour first if you like.'),
+      (s.adjusted ? `${plural(s.adjusted, 'photo')} adjusted.` : 'Adjust individual photos under Colour first if you like.'),
       count('raw') ? rawChoice(s.raw) : null,
       h('button', { class: 'btn', onclick: () => setTab('colour') }, 'Adjust colour'),
-      act(5, s.fixed ? 'Write copies again' : 'Write copies', () => startJob('fix'))),
+      act(5, s.fixed ? 'Write copies again' : 'Write copies', () => startJob('fix'), null, ['fix', 'Writing copies…'])),
     step(6, state(6, false, 'later'), 'Upload',
       s.fixed
         ? `_fixed holds ${plural(s.fixed, 'photo')} and the kept videos: the finished set. Send it to a drive, a bucket or Google Photos from the Upload tab.`
@@ -695,6 +715,7 @@ function viewOverview(view) {
   const banner = h('div', { class: `next-banner${next === 6 ? ' finished' : ''}` }, NEXT_TEXT[next]);
 
   view.replaceChildren(...[tiles, imported, banner, steps].filter(Boolean));
+  if (running) renderJob();   // fill in the step's progress line
 
   const st = s.settings;
   if (st) {
@@ -762,9 +783,10 @@ function organiseStep(step, s) {
   const rename = h('input', { type: 'checkbox', checked: S.rename, onchange: (e) => { S.rename = e.target.checked; } });
   return step(4, s.organise_undoable ? 'done' : 'optional', 'Organise into dated folders',
     'Move the kept photos and videos into folders by capture date. Recorded, so it can be undone.',
-    s.organise_undoable ? h('button', { class: 'btn', onclick: undoOrganise }, `Undo last organise (${s.organise_undoable})`) : null,
+    s.organise_undoable ? h('button', { class: 'btn', disabled: busy(), onclick: undoOrganise }, `Undo last organise (${s.organise_undoable})`) : null,
     layout, h('label', { class: 'check', title: 'e.g. 20260501_101500_IMG_1234.JPG' }, rename, 'Date in file names'),
-    h('button', { class: 'btn', onclick: organise }, 'Organise…'));
+    h('button', { class: 'btn', disabled: busy(), onclick: organise },
+      busy() && S.job.root === S.root && S.job.action === 'organise' ? 'Organising…' : 'Organise…'));
 }
 
 async function organise() {
@@ -1378,7 +1400,7 @@ async function loadPhotos() {
   try {
     const d = await api(`/api/photos?${query({ root: S.root })}`);
     S.photos = d.photos;
-    S.photoMeta = { defaults: d.defaults, ranges: d.ranges };
+    S.photoMeta = { defaults: d.defaults, ranges: d.ranges, autoUndoable: d.auto_undoable || 0 };
   } catch (e) { S.photos = []; toast(e.message); }
   if (S.tab === 'colour') render();
 }
@@ -1392,9 +1414,30 @@ function viewColour(view) {
     : `${plural(S.photos.length, 'kept photo')}, shown as the corrected copy will look. Click one to adjust it. ` +
       (unwritten ? `${unwritten} not written to _fixed yet. ` : '') +
       (stale ? `${stale} adjusted since ${stale === 1 ? 'it was' : 'they were'} written.` : '');
+  const mine = (action) => busy() && S.job.root === S.root && S.job.action === action;
+  const undoable = S.photoMeta.autoUndoable;
+  const autoAll = async () => {
+    const byHand = S.photos.filter((p) => p.adj && !p.auto).length;
+    if (await ask({
+      title: `Auto adjust ${plural(S.photos.length - byHand, 'photo')}?`,
+      body: h('div', {},
+        h('p', { class: 'import-line' }, 'Each photo gets the exposure and contrast it needs and is turned level where it leans. ' +
+          'Photos taken together get the same exposure and contrast. White balance is automatic already.'),
+        h('p', { class: 'import-line' }, (byHand ? `${plural(byHand, 'photo')} you adjusted yourself ${byHand === 1 ? 'is' : 'are'} left alone. ` : '') +
+          'Nothing is written until you press "Write corrected copies", and "Undo auto adjust" puts every photo back as it was.')),
+      ok: 'Auto adjust',
+    })) startJob('auto');
+  };
   const bar = h('div', { class: 'toolbar' },
     h('span', { class: 'muted grow' }, status),
-    h('button', { class: 'btn primary', disabled: !S.photos.length, onclick: () => startJob('fix') }, 'Write corrected copies'));
+    h('button', { class: `btn${S.asShot ? ' on' : ''}`, title: 'Show the photos as they came from the camera, to compare',
+      onclick: () => { S.asShot = !S.asShot; render(); } }, S.asShot ? 'Showing as shot' : 'Show as shot'),
+    undoable ? h('button', { class: 'btn', disabled: busy(), title: 'Photos you have changed since keep what you set',
+      onclick: () => startJob('auto_undo') }, mine('auto_undo') ? 'Undoing…' : `Undo auto adjust (${undoable})`) : null,
+    h('button', { class: 'btn', disabled: !S.photos.length || busy(), onclick: autoAll },
+      mine('auto') ? 'Adjusting…' : 'Auto adjust all'),
+    h('button', { class: 'btn primary', disabled: !S.photos.length || busy(), onclick: () => startJob('fix') },
+      busy() && S.job.root === S.root && S.job.action === 'fix' ? 'Writing copies…' : 'Write corrected copies'));
   const grid = h('div', { class: 'grid' });
   view.replaceChildren(bar, grid);
 
@@ -1409,8 +1452,8 @@ function viewColour(view) {
           `Scene ${p.scene + 1}${p.capture_time ? ` · ${p.capture_time.replace('T', ' ').slice(0, 16)}` : ''}`), sentinel);
       }
       grid.insertBefore(h('div', { class: 'shot', title: p.rel_path, onclick: () => { S.editing = i; render(); } },
-        h('img', { loading: 'lazy', alt: '', src: imgUrl('fixed', p.file_id, { edge: 360, a: adjKey(p.adj) }) }),
-        p.adj ? h('span', { class: 'tag hand' }, 'adjusted') : null,
+        h('img', { loading: 'lazy', alt: '', src: S.asShot ? imgUrl('thumb', p.file_id) : imgUrl('fixed', p.file_id, { edge: 360, a: adjKey(p.adj) }) }),
+        S.asShot ? h('span', { class: 'tag' }, 'as shot') : p.adj ? h('span', { class: 'tag hand' }, p.auto ? 'auto' : 'adjusted') : null,
         h('div', { class: 'name' }, p.rel_path.split('/').pop())), sentinel);
     }
     next += 120;
@@ -1475,7 +1518,7 @@ function viewEditor(view) {
   const save = (ids) => api('/api/adjust', { root: S.root, file_ids: ids, adj })
     .then((r) => {
       const stored = isDefault() ? null : r.adj;
-      for (const x of S.photos) if (ids.includes(x.file_id)) { x.adj = stored; x.fixed_stale = !!x.fixed; }
+      for (const x of S.photos) if (ids.includes(x.file_id)) { x.adj = stored; x.auto = false; x.fixed_stale = !!x.fixed; }
     }).catch((e) => toast(e.message));
   const changed = () => {
     show();
@@ -1504,6 +1547,7 @@ function viewEditor(view) {
     input.addEventListener('dblclick', () => { adj[key] = defaults[key]; input.value = adj[key]; sync(); changed(); });
     row.append(h('label', {}, h('span', {}, label), val), input);
     row._reset = () => { adj[key] = defaults[key]; input.value = adj[key]; sync(); };
+    row._set = (v) => { adj[key] = Math.min(ranges[key][1], Math.max(ranges[key][0], v)); input.value = adj[key]; sync(); };
     if (key === 'angle') {
       // A grid over the picture while this row is in use, to line things up against,
       // and a suggestion worked out from the straight lines in the photo.
@@ -1527,6 +1571,23 @@ function viewEditor(view) {
     return row;
   });
 
+  // Auto adjust: exposure, contrast and leveling worked out from the picture
+  // and put on the sliders. The same button then takes them off again.
+  let beforeAuto = null;
+  const setAll = (values) => { SLIDERS.forEach(([key], i) => { if (key in values) rows[i]._set(values[key]); }); changed(); };
+  const auto = h('button', { class: 'btn', title: 'Work out exposure, contrast and leveling from the picture' }, 'Auto adjust');
+  auto.onclick = async () => {
+    if (beforeAuto) { setAll(beforeAuto); beforeAuto = null; auto.textContent = 'Auto adjust'; return; }
+    auto.disabled = true; auto.textContent = 'Looking…';
+    try {
+      const r = await api(`/api/auto?${query({ root: S.root, id: p.file_id })}`);
+      if (S.editing !== index) return;
+      const same = ['exposure', 'contrast', 'angle'].every((k) => Math.abs(r[k] - adj[k]) < 1e-6);
+      if (same) { toast('Auto adjust would change nothing in this photo.'); auto.textContent = 'Auto adjust'; }
+      else { beforeAuto = { ...adj }; setAll(r); auto.textContent = 'Undo auto adjust'; }
+    } catch (e) { toast(e.message); auto.textContent = 'Auto adjust'; }
+    auto.disabled = false;
+  };
   const go = (i) => { clearTimeout(saveTimer); save([p.file_id]).then(() => { S.editing = i; render(); }); };
   // Side by side: the photo as shot on the left, the corrected copy on the right.
   const original = h('img', { alt: '', src: imgUrl('view', p.file_id) });
@@ -1554,6 +1615,7 @@ function viewEditor(view) {
         h('button', { class: 'btn', disabled: index === S.photos.length - 1, onclick: () => go(index + 1) }, 'Next')),
       h('div', {}, h('b', {}, p.rel_path),
         h('div', { class: 'muted small-text' }, `${index + 1} of ${S.photos.length} · ${p.kind === 'raw' ? 'RAW' : 'photo'} · ${wb}`)),
+      h('div', { class: 'editor-row' }, auto),
       rows,
       h('div', { class: 'editor-row' },
         split,
@@ -1656,7 +1718,8 @@ function viewCleanup(view) {
     refresh();
   };
 
-  view.replaceChildren(
+  // filter: replaceChildren() would write a missing card out as the word "null"
+  view.replaceChildren(...[
     h('div', { class: 'card' }, h('h2', {}, 'What the app has put in this folder'),
       h('table', {},
         row('Corrected copies (_fixed)', 'The result: the set to upload. Removed only by "Reset this folder" below.', 'fixed', open('fixed')),
@@ -1680,7 +1743,7 @@ function viewCleanup(view) {
         h('td', {}, h('div', { class: 'editor-row' }, h('button', { class: 'btn small', onclick: removeEngine }, 'Remove')))))) : null,
     h('div', { class: 'card' }, h('div', { class: 'editor-row' },
       h('button', { class: 'btn', onclick: () => window.host.openFolder(S.root) }, 'Open this folder in Explorer'),
-      h('button', { class: 'btn', onclick: forget }, 'Close this folder'))));
+      h('button', { class: 'btn', onclick: forget }, 'Close this folder')))].filter(Boolean));
 }
 
 // ---------------------------------------------------------------- upload
@@ -1864,7 +1927,7 @@ async function init() {
   $('import-card').onclick = () => importCard();
   $('across').onclick = showAcross;
   for (const b of $('tabs').children) b.onclick = () => setTab(b.dataset.tab);
-  $('job-stop').onclick = () => S.job && api('/api/job/cancel', { id: S.job.id }).catch(() => {});
+  $('job-stop').onclick = () => S.job && S.job.id && api('/api/job/cancel', { id: S.job.id }).catch(() => {});
   $('job-close').onclick = () => { S.job = null; renderJob(); };
   $('viewer-close').onclick = closeViewer;
   $('viewer-info-btn').onclick = toggleViewerInfo;

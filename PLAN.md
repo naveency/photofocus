@@ -178,6 +178,11 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
       crowd pose (three groups before) keep a single shot. Seen in the app's
       Review tab after a fresh scan (138 s). The dark look of set-aside
       photos in the Review tab is the app dimming them, not their exposure.
+      Released in 0.4.6: `app/renderer/app.js`, the Clean up page wrote the
+      word "null" where the "Kept by the app" card (RawTherapee) is absent;
+      the list of cards is now filtered. Seen fixed in the development app. Not
+      looked into: why that card is absent in the user's installed app
+      although RawTherapee is in the app's tools folder.
       Also fixed: the Colour page said every RAW copy was "adjusted since it
       was written" (it compared the whole mark, not the hand adjustment).
 - [ ] **C. Tests in the repo.** The end-to-end tests (pipeline through the API,

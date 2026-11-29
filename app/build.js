@@ -7,7 +7,7 @@
 //
 //   engine/python   a self-contained Python with photofocus and its libraries
 //   engine/tools    exiftool and ffmpeg
-//   engine/models   the face models used to pick the best shot
+//   engine/models   the face models used to pick the best shot, and the pose model used to level
 //
 // It is assembled under app/build/engine and packed by electron-builder into
 // app/dist. Windows only for now; the layout is the same for other platforms.
@@ -152,7 +152,7 @@ function notices(ffmpegVersion, exiftoolDir) {
     '  Each library\'s licence is in its folder under',
     '  engine/python/Lib/site-packages/<name>.dist-info/',
     '',
-    'Face models: YuNet (OpenCV Zoo, MIT) and the MediaPipe face landmarker (Apache 2.0).',
+    'Models: YuNet (OpenCV Zoo, MIT) and the MediaPipe face and pose landmarkers (Apache 2.0).',
     '',
     'Electron and Chromium: see LICENSE.electron.txt and LICENSES.chromium.html',
     'in the app\'s folder.',
@@ -207,7 +207,7 @@ async function main() {
   fs.mkdirSync(models, { recursive: true });
   const cache = process.env.PHOTOFOCUS_MODELS || path.join(os.homedir(), '.cache', 'photofocus-models');
   const found = fs.existsSync(cache) ? fs.readdirSync(cache).filter((n) => /\.(onnx|task)$/.test(n)) : [];
-  if (found.length < 2) fail(`the face models were not found in ${cache}. Run  node app/setup.js  first.`);
+  if (found.length < 3) fail(`the face and pose models were not found in ${cache}. Run  node app/setup.js  first.`);
   for (const n of found) fs.copyFileSync(path.join(cache, n), path.join(models, n));
 
   fs.copyFileSync(path.join(repo, 'LICENSE'), path.join(stage, 'LICENSE'));
