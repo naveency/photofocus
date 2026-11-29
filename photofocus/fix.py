@@ -797,11 +797,69 @@ def _developed(root: Path, it: dict) -> Image.Image:
     return im
 
 
+# A RAW converted by RawTherapee for the preview. One conversion takes seconds,
+# so one is kept per photo in the cache, with the white balance and exposure it
+# was made with, and only one runs at a time.
+_ENGINE_LOCK = threading.Lock()
+
+
+def _engine_wanted(it: dict, adj: dict) -> list:
+    """The white balance and exposure `fix` would pass to RawTherapee."""
+    gains = _gains_for(it, adj)
+    return [[round(v, 4) for v in gains] if gains else None, round(adj["exposure"], 4)]
+
+
+def _engine_cached(root: Path, it: dict) -> tuple[Image.Image, list] | None:
+    d = root / DB_DIRNAME / "cache" / "engine"
+    try:
+        made = json.loads((d / f"{it['id']}.json").read_text(encoding="utf-8"))
+        with Image.open(d / f"{it['id']}.jpg") as im:
+            return im.convert("RGB"), made
+    except (OSError, ValueError):
+        return None
+
+
+def _engine_preview(root: Path, it: dict, adj: dict, develop: bool) -> Image.Image | None:
+    """The preview of a RAW as RawTherapee renders it, before contrast,
+    saturation and leveling. Exact when a conversion with these settings is in
+    the cache, or `develop` allows making one. Otherwise the last conversion is
+    brought to the settings asked for (close, not exact), or None when there is
+    none yet and the camera's JPEG has to stand in."""
+    wanted = _engine_wanted(it, adj)
+    held = _engine_cached(root, it)
+    if held is not None and held[1] == wanted:
+        return held[0]
+    if develop:
+        with _ENGINE_LOCK:
+            held = _engine_cached(root, it)   # made while this one waited
+            if held is not None and held[1] == wanted:
+                return held[0]
+            im = rawengine.develop(root / it["rel_path"], it.get("iso"),
+                                   tuple(wanted[0]) if wanted[0] else None, wanted[1])
+            im.thumbnail((PREVIEW_EDGE, PREVIEW_EDGE))
+            d = root / DB_DIRNAME / "cache" / "engine"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / f"{it['id']}.json").unlink(missing_ok=True)   # never a picture with the wrong label
+            im.save(d / f"{it['id']}.jpg", "JPEG", quality=92)
+            (d / f"{it['id']}.json").write_text(json.dumps(wanted), encoding="utf-8")
+            return im
+    if held is None:
+        return None
+    im, made = held
+    a, b = wanted[0] or (0.0, 0.0), made[0] or (0.0, 0.0)
+    delta = (a[0] - b[0], a[1] - b[1])
+    if max(abs(delta[0]), abs(delta[1])) >= 1e-3:
+        im = _apply_gains(im, delta)
+    return adjust.apply_tone(im, adjust.DEFAULT | {"exposure": wanted[1] - made[1]})
+
+
 def render(conn, root: Path, file_id: int, adj: dict | None = None, edge: int = 1600,
-           strength: float = AWB_STRENGTH) -> tuple[Image.Image, dict] | None:
+           strength: float = AWB_STRENGTH, develop: bool = False) -> tuple[Image.Image, dict] | None:
     """What `fix` would write for a kept photo with the given hand adjustment (the
     stored one when None), at preview size. Returns (image, details) or None when
-    the file is not a kept photo or cannot be read."""
+    the file is not a kept photo or cannot be read. For a RAW that RawTherapee
+    converts, `develop` allows running the conversion (seconds); without it the
+    answer is quick and may only be close (see _engine_preview)."""
     found = scene_item(conn, root, file_id, strength)
     if found is None:
         return None
@@ -812,6 +870,11 @@ def render(conn, root: Path, file_id: int, adj: dict | None = None, edge: int = 
     info = {"note": it.get("note") or "", "auto": final is not None,
             "gain_r": math.exp(final[0]) if final else None,
             "gain_b": math.exp(final[1]) if final else None}
+    if it.get("engine"):
+        im = _engine_preview(root, it, adj, develop)
+        if im is not None:
+            im.thumbnail((edge, edge))
+            return adjust.apply_tone(im, adj | {"exposure": 0.0}), info
     if it.get("develop"):
         if final is None:
             return None

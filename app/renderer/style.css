@@ -280,6 +280,7 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
   background-image: linear-gradient(to right, #fff8 1px, transparent 1px), linear-gradient(to bottom, #fff8 1px, transparent 1px);
   background-size: 12.5% 12.5%; mix-blend-mode: difference; }
 .level-row { display: flex; align-items: center; gap: .6rem; margin-top: .35rem; }
+.editor-stage .badge.engine-note { top: auto; bottom: 10px; }
 .editor-stage .badge { position: absolute; top: 10px; left: 10px; background: #000a; color: #fff; padding: .15rem .55rem; border-radius: 4px; font-size: 12px; }
 .editor-panel { width: 300px; flex: none; display: flex; flex-direction: column; gap: .8rem; overflow: hidden auto; padding-right: 6px; }
 .slider label { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 2px; }

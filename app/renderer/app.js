@@ -1448,6 +1448,30 @@ function viewEditor(view) {
     };
     probe.src = url;
   };
+  // A RAW that RawTherapee converts: the quick picture above comes at once (from
+  // the last conversion, or the camera's JPEG the first time), and once the
+  // sliders rest the real conversion is asked for and takes its place.
+  const raw = S.summary.raw || {};
+  const engineOn = p.kind === 'raw' && raw.source === 'engine' && raw.engine;
+  const note = h('div', { class: 'badge engine-note', hidden: !engineOn }, 'Quick preview');
+  let version = 0, developing = false, exactTimer = 0;
+  const develop = () => {
+    if (!engineOn || !img.isConnected) return;
+    if (developing) return;   // the one running asks again when it ends, if things moved on
+    developing = true;
+    const mine = version;
+    note.textContent = 'Developing from sensor data…';
+    const url = imgUrl('fixed', p.file_id, { edge: 1400, adj: JSON.stringify(adj), engine: 1 });
+    const probe = new Image();
+    probe.onload = probe.onerror = (e) => {
+      developing = false;
+      if (S.editing !== index || !img.isConnected) return;
+      if (mine !== version) { develop(); return; }
+      if (e.type === 'load') { if (badge.hidden) img.src = url; note.textContent = 'Developed from sensor data'; }
+      else note.textContent = 'Quick preview (could not be developed)';
+    };
+    probe.src = url;
+  };
   const save = (ids) => api('/api/adjust', { root: S.root, file_ids: ids, adj })
     .then((r) => {
       const stored = isDefault() ? null : r.adj;
@@ -1455,6 +1479,12 @@ function viewEditor(view) {
     }).catch((e) => toast(e.message));
   const changed = () => {
     show();
+    if (engineOn) {
+      version += 1;
+      note.textContent = 'Quick preview';
+      clearTimeout(exactTimer);
+      exactTimer = setTimeout(develop, 700);
+    }
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => save([p.file_id]), 400);
   };
@@ -1502,7 +1532,7 @@ function viewEditor(view) {
   const original = h('img', { alt: '', src: imgUrl('view', p.file_id) });
   const stage = h('div', { class: `editor-stage${S.sideBySide ? ' split' : ''}` },
     S.sideBySide ? h('div', { class: 'pane' }, original, h('div', { class: 'badge' }, 'As shot')) : null,
-    h('div', { class: 'pane' }, img, S.sideBySide ? h('div', { class: 'badge' }, 'Corrected') : badge));
+    h('div', { class: 'pane' }, img, S.sideBySide ? h('div', { class: 'badge' }, 'Corrected') : badge, note));
   const split = h('button', {
     class: `btn${S.sideBySide ? ' on' : ''}`, title: 'Show the photo as shot next to the corrected copy',
     onclick: () => { clearTimeout(saveTimer); save([p.file_id]).then(() => { S.sideBySide = !S.sideBySide; render(); }); },
@@ -1552,6 +1582,7 @@ function viewEditor(view) {
         'Changes are saved as you go and only affect the copy written to _fixed. The original file is never changed. ' +
         'Press "Write corrected copies" on the previous page when you are done.'))));
   show();
+  develop();
 }
 
 // ---------------------------------------------------------------- clean up

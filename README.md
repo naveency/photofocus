@@ -235,8 +235,10 @@ Always look at the report before `apply`.
   so large corrections stay clean; clipped highlights are reconstructed; lens
   distortion and vignetting are corrected; the tone curve is matched to the
   camera's rendering; and noise reduction is set from the ISO. It takes about
-  6 seconds a photo. The colour editor in the app still previews from the
-  camera's JPEG, so the written result can differ slightly from the preview.
+  6 seconds a photo. The colour editor in the app shows the real conversion: a
+  quick picture at once, replaced by the developed one a few seconds after the
+  sliders rest. The small pictures on the Colour page use the last conversion
+  of a photo if there is one, and the camera's JPEG otherwise.
   Without RawTherapee this falls back to the camera's JPEG.
 - With `fix --raw develop` (or `PHOTOFOCUS_RAW_SOURCE=develop`) a RAW is
   converted from the sensor data instead, so a wrong camera setting costs

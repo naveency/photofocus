@@ -177,9 +177,22 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
         on, and noise reduction set from the ISO (lighter than the bundled
         profile; at ISO 8000 to 12800 it keeps more detail and more grain than
         the camera's JPEG). Checked on four photos.
-        Still to do: preview from the engine in the app (today the preview is
-        the camera's JPEG); run the whole shoot through it and judge the noise
-        settings on more photos.
+        Done 2026-11-29: preview from the engine in the colour editor. One
+        conversion per photo is kept in the folder's cache (`cache/engine`)
+        with the white balance and exposure it was made with. The editor asks
+        for a quick picture at once (that conversion brought to the new
+        settings, or the camera's JPEG the first time) and, 0.7 s after the
+        sliders rest, for the real conversion, which replaces it (about 6 s;
+        `fix.render(develop=True)`, one at a time). The grid never starts a
+        conversion. Measured on one CR3: the written copy and the developed
+        preview differ by under 1 level of 255 on average; the quick picture
+        after a +0.5 EV and warmth change is off by about 9, so it is a
+        stand-in, not the result.
+        Found while doing it: with no adjustment RawTherapee's picture is
+        clearly brighter than the camera's JPEG (mean 127 against 112 on that
+        file), which the tone matching was meant to prevent.
+        Still to do: find out why it is brighter; run the whole shoot through
+        it and judge the noise settings on more photos.
       - [x] *Choose the source in the app* (done 2026-11-28). A dropdown on the
         "Write corrected copies" step, per folder, stored in the folder's index
         (`options` table). Per photo, or automatic for large corrections, is

@@ -686,8 +686,11 @@ def _image(q) -> tuple[bytes, str]:
         if kind == "fixed":
             edge = max(64, min(2048, int(q.get("edge") or 1600)))
             adj = adjust.normalise(json.loads(q["adj"])) if q.get("adj") else None
-            with _render_slots:
-                res = fix.render(conn, root, fid, adj, edge)
+            if q.get("engine"):   # may run RawTherapee for seconds: not one of the quick slots
+                res = fix.render(conn, root, fid, adj, edge, develop=True)
+            else:
+                with _render_slots:
+                    res = fix.render(conn, root, fid, adj, edge)
             if res is None:
                 raise ApiError(404, "no preview for this file")
             buf = io.BytesIO()
