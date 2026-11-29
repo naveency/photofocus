@@ -111,6 +111,121 @@ def find() -> Path | None:
     return None
 
 
+# The build the app fetches when asked: RawTherapee's own release files, named
+# with their SHA-256 so nothing else is ever unpacked. (platform, machine) ->
+# (file name, bytes, SHA-256). Elsewhere RawTherapee is installed by hand.
+VERSION = "5.13"
+_RELEASES = "https://github.com/RawTherapee/RawTherapee/releases/download/5.13/"
+_BUILDS = {
+    ("win32", "amd64"): ("RawTherapee_5.13_win64_x86_64_release.zip", 121500459,
+                         "ba29d23f3f12097c925bdab6d80e831a84ed3a88a81ce94606e4dcc796fa87ee"),
+    ("win32", "arm64"): ("RawTherapee_5.13_win64_arm64_release.zip", 112244806,
+                         "f62253b281443b07a6e18dc2a10a0d382deb2685d793aca816abc35f2aa5da4a"),
+}
+
+
+def _build() -> tuple[str, int, str] | None:
+    import platform
+
+    return _BUILDS.get((sys.platform, platform.machine().lower()))
+
+
+_own_bytes: int | None = None   # size of the app's own copy, measured once
+
+
+def own() -> Path:
+    """Where the copy the app downloaded lives. A RawTherapee the user installed
+    themselves is somewhere else and is never touched."""
+    return runtime.home() / "tools" / "rawtherapee"
+
+
+def state() -> dict:
+    """Whether the converter is there, whether the app can fetch it, and how
+    much room the app's own copy takes (0 when there is none)."""
+    global _own_bytes
+    build = _build()
+    if not own().is_dir():
+        _own_bytes = None
+    elif _own_bytes is None:
+        _own_bytes = sum(p.stat().st_size for p in own().rglob("*") if p.is_file())
+    return {"engine": find() is not None, "can_install": build is not None,
+            "download_bytes": build[1] if build else 0, "version": VERSION,
+            "own_bytes": _own_bytes or 0}
+
+
+def remove() -> None:
+    """Delete the copy the app downloaded. RAW files then come from the camera's
+    JPEG again, until it is downloaded once more."""
+    global _own_bytes
+    shutil.rmtree(own(), ignore_errors=True)
+    _own_bytes = None
+    if own().exists():
+        raise RuntimeError("RawTherapee is in use and could not be removed; try again in a moment")
+
+
+def _runs(exe: Path) -> bool:
+    try:
+        res = subprocess.run([str(exe), "-v"], capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return b"RawTherapee, version" in (res.stdout or b"")   # its exit code is -1 even when it answers
+
+
+def install(progress=None, check=None, url: str | None = None) -> Path:
+    """Download RawTherapee into the app's tools folder and return its
+    command-line program. The download is compared with the known SHA-256
+    before anything is unpacked, and the program must start before it replaces
+    a copy that was there. `progress(done, total)` counts megabytes; `check`
+    may raise to stop. `url` is for tests: the file must still match."""
+    import hashlib
+    import urllib.request
+    import zipfile
+
+    build = _build()
+    if build is None:
+        raise RuntimeError("RawTherapee cannot be fetched for this kind of computer; install it from rawtherapee.com")
+    name, size, sha = build
+    tools = runtime.home() / "tools"
+    tools.mkdir(parents=True, exist_ok=True)
+    part, fresh, final = tools / "rawtherapee.zip.part", tools / "rawtherapee.new", own()
+    mb = 1 << 20
+    try:
+        digest, got = hashlib.sha256(), 0
+        req = urllib.request.Request(url or _RELEASES + name, headers={"User-Agent": "photofocus"})
+        with urllib.request.urlopen(req, timeout=60) as res, open(part, "wb") as out:
+            while True:
+                if check:
+                    check()
+                chunk = res.read(1 << 18)
+                if not chunk:
+                    break
+                out.write(chunk)
+                digest.update(chunk)
+                got += len(chunk)
+                if progress:
+                    progress(got // mb, max(size, got) // mb)
+        if digest.hexdigest() != sha:
+            raise RuntimeError("the RawTherapee download does not match its checksum; nothing was installed")
+        shutil.rmtree(fresh, ignore_errors=True)
+        with zipfile.ZipFile(part) as z:
+            z.extractall(fresh)
+        if check:
+            check()
+        exe = next((p for n in _NAMES for p in sorted(fresh.rglob(n))), None)
+        if exe is None or not _runs(exe):
+            raise RuntimeError("the downloaded RawTherapee does not start on this computer; nothing was installed")
+        shutil.rmtree(final, ignore_errors=True)
+        if final.exists():
+            raise RuntimeError("the RawTherapee already in the app's tools folder is in use; close it and try again")
+        exe.parent.rename(final)   # the zip may hold its files in a folder of its own
+        global _own_bytes
+        _own_bytes = None
+        return final / exe.name
+    finally:
+        part.unlink(missing_ok=True)
+        shutil.rmtree(fresh, ignore_errors=True)
+
+
 def luma_for(iso: float | None) -> float:
     """Luminance noise reduction strength for an ISO."""
     if not iso or iso <= _LUMA[0][0]:

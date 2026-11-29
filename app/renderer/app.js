@@ -213,13 +213,27 @@ async function loadLibrary() {
   renderFolders();
 }
 
+const baseName = (p) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
+const pathKey = (p) => p.replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase();
+const samePath = (a, b) => !!a && !!b && pathKey(a) === pathKey(b);
+
+// A folder that was just chosen is shown as selected at once, in the sidebar
+// and on the page, while the engine is still reading it (S.opening).
+function waiting(view, title, path) {
+  view.replaceChildren(h('div', { class: 'empty' },
+    h('div', { class: 'spinner', role: 'status', 'aria-label': 'Working' }),
+    h('h1', {}, title), h('p', {}, path)));
+}
+
 function renderFolders() {
   const nav = $('folders');
+  const current = S.opening ? S.opening.path : S.root;
   nav.replaceChildren(...S.folders.map((f) => {
-    const sub = !f.exists ? 'folder not found'
+    const sub = S.opening && samePath(f.path, S.opening.path) ? 'opening…'
+      : !f.exists ? 'folder not found'
       : !f.indexed ? 'not scanned yet'
       : `${plural(f.files, 'file')}${f.to_move ? ` · ${f.to_move} to set aside` : ''}`;
-    return h('div', { class: `folder-row${f.path === S.root ? ' on' : ''}` },
+    return h('div', { class: `folder-row${samePath(f.path, current) ? ' on' : ''}` },
       h('button', {
         class: `folder${f.exists ? '' : ' missing'}`,
         title: f.path, onclick: () => selectFolder(f.path),
@@ -227,7 +241,10 @@ function renderFolders() {
       h('button', { class: 'folder-close', title: `Close ${f.name}`, 'aria-label': `Close ${f.name}`,
         onclick: () => closeFolder(f.path) }, '×'));
   }));
-  if (!S.folders.length) nav.append(h('div', { class: 'side-foot' }, 'No folder open.'));
+  if (S.opening && !S.folders.some((f) => samePath(f.path, S.opening.path))) {
+    nav.append(h('div', { class: 'folder-row on' }, h('div', { class: 'folder', title: S.opening.path },
+      h('span', { class: 'name' }, baseName(S.opening.path)), h('span', { class: 'sub' }, 'opening…'))));
+  } else if (!S.folders.length) nav.append(h('div', { class: 'side-foot' }, 'No folder open.'));
   $('across').hidden = S.folders.length < 2;
   $('across').classList.toggle('on', S.across);
 }
@@ -255,11 +272,16 @@ async function closeFolder(path) {
 async function addFolder() {
   const picked = await window.host.pickFolder();
   if (!picked) return;
+  S.opening = { path: picked, title: `Opening ${baseName(picked)}…` };
+  renderFolders(); render();
   try {
     S.folders = (await api('/api/library/add', { path: picked })).folders;
-    const added = S.folders.find((f) => f.path.toLowerCase() === picked.toLowerCase());
+    const added = S.folders.find((f) => samePath(f.path, picked));
     await selectFolder(added ? added.path : picked);
-  } catch (e) { toast(e.message); }
+  } catch (e) {
+    toast(e.message);
+    if (S.opening) { S.opening = null; renderFolders(); render(); }
+  }
 }
 
 // Import from a card: choose the card, choose (or make) the folder the photos
@@ -271,13 +293,16 @@ async function importCard(source, dest) {
   dest = dest || await window.host.pickFolder('Step 2 of 2: choose or make the folder the photos go into');
   if (!dest) return;
   let plan;
+  S.opening = { path: dest, title: 'Reading the card…' };
+  renderFolders(); render();
   try {
     S.folders = (await api('/api/library/add', { path: dest })).folders;
-    const added = S.folders.find((f) => f.path.toLowerCase() === dest.toLowerCase());
+    const added = S.folders.find((f) => samePath(f.path, dest));
     dest = added ? added.path : dest;
     plan = await api(`/api/import/plan?${query({ root: dest, source })}`);
-  } catch (e) { toast(e.message); renderFolders(); return; }
-  renderFolders();
+  } catch (e) { toast(e.message); S.opening = null; renderFolders(); render(); return; }
+  S.opening = null;
+  renderFolders(); render();
   const k = plan.kinds;
   const lines = [
     `From: ${source}`, `To: ${dest}`,
@@ -309,17 +334,23 @@ async function selectFolder(path) {
   S.editing = null;
   S.filter = 'all';
   S.stamp = Date.now();
+  S.opening = null;
   renderFolders();
+  render();   // at once: the folder's name and "Opening…", before its summary is read
   await refresh();
 }
 
 async function refresh() {
   if (!S.root) return render();
+  const root = S.root;
+  let summary;
   try {
-    S.summary = await api(`/api/summary?${query({ root: S.root })}`);
+    summary = await api(`/api/summary?${query({ root })}`);
   } catch (e) {
-    S.summary = { indexed: false, error: e.message, usage: {} };
+    summary = { indexed: false, error: e.message, usage: {} };
   }
+  if (S.root !== root) return;   // another folder was chosen meanwhile
+  S.summary = summary;
   render();
 }
 
@@ -327,6 +358,13 @@ async function refresh() {
 function render() {
   const view = $('view');
   view.className = '';
+  if (S.opening) {
+    $('folder-name').textContent = baseName(S.opening.path);
+    $('folder-path').textContent = S.opening.path;
+    $('tabs').hidden = true;
+    waiting(view, S.opening.title, S.opening.path);
+    return;
+  }
   if (S.across) { viewAcross(view); return; }
   if (!S.root) {
     $('folder-name').textContent = 'Photo Focus';
@@ -352,7 +390,7 @@ function render() {
   $('tabs').hidden = false;
   for (const b of $('tabs').children) b.classList.toggle('on', b.dataset.tab === S.tab);
 
-  if (!S.summary) { view.replaceChildren(h('p', { class: 'muted' }, 'Loading…')); return; }
+  if (!S.summary) { waiting(view, `Opening ${folder ? folder.name : baseName(S.root)}…`, S.root); return; }
   if (S.summary.error) { view.replaceChildren(h('div', { class: 'empty' }, h('p', {}, S.summary.error))); return; }
   if (!S.summary.indexed && S.tab !== 'cleanup' && busy() && S.job.root === S.root) {
     const importing = S.job.action === 'import';
@@ -679,6 +717,7 @@ function rawChoice(raw) {
     ['camera', 'RAW: camera\'s own picture', 'The full-size JPEG the camera stores inside every RAW. Fast, with the camera\'s colour and noise reduction.'],
     ['engine', 'RAW: develop from sensor data', raw.engine
       ? 'Converted by RawTherapee: best for big exposure or colour corrections and blown highlights. About 6 seconds a photo.'
+      : raw.can_install ? 'Converted by RawTherapee, which the app downloads the first time you choose this.'
       : 'Needs RawTherapee, which is not installed on this computer.'],
   ];
   if (raw.source === 'develop') options.push(['develop', 'RAW: plain built-in converter', 'Basic conversion, kept for cameras with no picture inside the RAW.']);
@@ -686,6 +725,7 @@ function rawChoice(raw) {
   return h('select', {
     title: current[2],
     onchange: async (e) => {
+      if (e.target.value === 'engine' && !raw.engine) { render(); installEngine(raw); return; }
       try {
         S.summary.raw = (await api('/api/option', { root: S.root, key: 'raw_source', value: e.target.value })).raw;
         S.photos = null;   // previews depend on the choice
@@ -695,8 +735,24 @@ function rawChoice(raw) {
       render();
     },
   }, options.map(([value, label, title]) => h('option', {
-    value, title, selected: value === raw.source, disabled: value === 'engine' && !raw.engine,
-  }, label)));
+    value, title, selected: value === raw.source, disabled: value === 'engine' && !raw.engine && !raw.can_install,
+  }, value === 'engine' && !raw.engine && raw.can_install ? `${label} (downloads RawTherapee)` : label)));
+}
+
+// Developing from sensor data needs RawTherapee. The app fetches it once, for
+// every folder; the job then switches this folder over to it.
+async function installEngine(raw) {
+  if (busy()) { toast('Wait for the current job to finish, or stop it.'); return; }
+  const ok = await ask({
+    title: 'Download RawTherapee?',
+    body: h('div', {},
+      h('p', { class: 'import-line' }, `Developing RAW files from sensor data is done by RawTherapee ${raw.version}, a separate free program ` +
+        `(GPL v3). The app downloads it once (${bytes(raw.download_bytes)}) from RawTherapee's own releases on GitHub, ` +
+        'checks the download against its known checksum, and keeps it in its own tools folder. Nothing else is installed on this computer.'),
+      h('p', { class: 'import-line' }, 'Nothing about this computer or your photos is sent. When it is ready, this folder is switched to it.')),
+    ok: 'Download', wide: true,
+  });
+  if (ok) startJob('engine_install');
 }
 
 function organiseStep(step, s) {
@@ -1554,6 +1610,20 @@ function viewCleanup(view) {
     })) startJob('clean', { parts: ['index'] });
   };
   const forget = () => closeFolder(S.root);
+  // RawTherapee, when the app downloaded it: kept by the app, not in this folder.
+  const raw = S.summary.raw || {};
+  const removeEngine = async () => {
+    if (busy()) { toast('Wait for the current job to finish, or stop it.'); return; }
+    if (!await ask({
+      title: 'Remove RawTherapee?',
+      body: `The copy of RawTherapee the app downloaded (${bytes(raw.own_bytes)}) is deleted. RAW files in every folder then use the ` +
+        'camera\'s own picture again. Copies already written stay as they are, and it can be downloaded again at any time.',
+      ok: 'Remove RawTherapee',
+    })) return;
+    try { await api('/api/engine/remove', {}); toast('RawTherapee was removed.'); } catch (e) { toast(e.message); }
+    S.photos = null;
+    refresh();
+  };
 
   view.replaceChildren(
     h('div', { class: 'card' }, h('h2', {}, 'What the app has put in this folder'),
@@ -1571,6 +1641,12 @@ function viewCleanup(view) {
       h('p', { class: 'muted' }, 'Put everything back the way it was before Photo Focus worked on this folder: set-aside and ' +
         'organised files return to their places, the corrected copies and the index are removed. Your photos and videos are not changed.'),
       h('button', { class: 'btn danger', disabled: !canReset, onclick: resetFolder }, 'Reset this folder…')),
+    raw.own_bytes ? h('div', { class: 'card' }, h('h2', {}, 'Kept by the app, for every folder'),
+      h('table', {}, h('tr', {},
+        h('td', {}, h('b', {}, `RawTherapee ${raw.version}`), h('div', { class: 'muted small-text' },
+          'Downloaded by the app to develop RAW files from sensor data. Removing it frees the space; it is fetched again when needed.')),
+        h('td', { class: 'num' }, bytes(raw.own_bytes)),
+        h('td', {}, h('div', { class: 'editor-row' }, h('button', { class: 'btn small', onclick: removeEngine }, 'Remove')))))) : null,
     h('div', { class: 'card' }, h('div', { class: 'editor-row' },
       h('button', { class: 'btn', onclick: () => window.host.openFolder(S.root) }, 'Open this folder in Explorer'),
       h('button', { class: 'btn', onclick: forget }, 'Close this folder'))));

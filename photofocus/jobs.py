@@ -243,6 +243,22 @@ def _fix(job: Job, conn, root: Path, opts: dict) -> dict:
     return st
 
 
+def _engine_install(job: Job, conn, root: Path, opts: dict) -> dict:
+    """Fetch RawTherapee for the app, then make it this folder's RAW converter."""
+    from photofocus import db, rawengine
+
+    try:
+        exe = rawengine.install(progress=job.begin("Downloading RawTherapee (megabytes)"), check=job.check)
+    except Cancelled:
+        raise
+    except Exception as e:  # noqa: BLE001
+        why = str(e) if isinstance(e, RuntimeError) else f"the download failed ({e})"
+        raise Problem(f"RawTherapee was not installed: {why}.") from e
+    db.set_option(conn, "raw_source", "engine")
+    job.say(f"RawTherapee {rawengine.VERSION} is installed; RAW files of this folder are now developed from sensor data")
+    return {"path": str(exe)}
+
+
 def _clean(job: Job, conn, root: Path, opts: dict) -> dict:
     from photofocus import clean, fix, media
 
@@ -306,7 +322,7 @@ def _reset(job: Job, conn, root: Path, opts: dict) -> dict:
 
 
 ACTIONS = {"scenes": _scenes, "upload": _upload, "reset": _reset, "import": _import, "scan": _scan, "repick": _repick, "apply": _apply, "undo": _undo, "restore": _restore,
-           "fix": _fix, "clean": _clean, "organise": _organise, "organise_undo": _organise_undo}
+           "fix": _fix, "clean": _clean, "engine_install": _engine_install, "organise": _organise, "organise_undo": _organise_undo}
 
 _jobs: dict[str, Job] = {}
 _lock = threading.Lock()

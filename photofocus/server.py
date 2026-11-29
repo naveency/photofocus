@@ -344,7 +344,23 @@ def _raw_choice(conn) -> dict:
     RawTherapee converter is there to be chosen."""
     from photofocus import fix, rawengine
 
-    return {"source": fix.chosen_source(conn), "engine": rawengine.find() is not None}
+    st = rawengine.state()
+    source = fix.chosen_source(conn)
+    # Chosen but no longer there (removed since): the camera's JPEG is what is used.
+    return {"source": "camera" if source == "engine" and not st["engine"] else source, **st}
+
+
+def api_engine_remove(q, body):
+    """Delete the RawTherapee the app downloaded (never one the user installed)."""
+    from photofocus import jobs, rawengine
+
+    if jobs.running() is not None:
+        raise ApiError(409, "busy: wait for the current job to finish")
+    try:
+        rawengine.remove()
+    except RuntimeError as e:
+        raise ApiError(409, str(e)) from e
+    return rawengine.state()
 
 
 def api_option(q, body):
@@ -650,7 +666,7 @@ POST = {"/api/destinations/save": api_destination_save, "/api/destinations/remov
         "/api/destinations/test": api_destination_test, "/api/destinations/connect": api_destination_connect,
         "/api/library/add": api_library_add, "/api/library/remove": api_library_remove,
         "/api/role": api_role, "/api/adjust": api_adjust, "/api/job": api_job_start,
-        "/api/option": api_option,
+        "/api/option": api_option, "/api/engine/remove": api_engine_remove,
         "/api/job/cancel": api_job_cancel, "/api/across/resolve": api_across_resolve}
 
 

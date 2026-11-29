@@ -229,7 +229,9 @@ Always look at the report before `apply`.
 - With `fix --raw engine` (or `PHOTOFOCUS_RAW_SOURCE=engine`) a RAW is converted
   by [RawTherapee](https://www.rawtherapee.com/), a separate free program, if
   it is installed (in the app's tools folder as `rawtherapee`, on `PATH`, or in
-  its usual place). White balance and exposure are applied to the sensor data,
+  its usual place). It is not part of the installer: on Windows the app
+  downloads it (about 116 MB, checked against a known SHA-256) the first time
+  "develop from sensor data" is chosen. White balance and exposure are applied to the sensor data,
   so large corrections stay clean; clipped highlights are reconstructed; lens
   distortion and vignetting are corrected; the tone curve is matched to the
   camera's rendering; and noise reduction is set from the ISO. It takes about

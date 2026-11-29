@@ -98,6 +98,9 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 /* overview */
 .empty { max-width: 520px; margin: 12vh auto 0; text-align: center; }
 .empty p { color: var(--muted); }
+.spinner { width: 28px; height: 28px; margin: 0 auto 1rem; border: 3px solid var(--line); border-top-color: var(--accent);
+  border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: .9rem; margin-bottom: 1.25rem; }
 .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: .9rem 1rem; }
 .tile .num { font-size: 26px; font-weight: 600; line-height: 1.2; }

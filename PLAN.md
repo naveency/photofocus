@@ -184,9 +184,22 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
         "Write corrected copies" step, per folder, stored in the folder's index
         (`options` table). Per photo, or automatic for large corrections, is
         still open.
-      - [ ] *Install RawTherapee from the app.* Today it has to be installed by
-        hand; the app should offer to fetch it (checksum-verified) when the
-        develop option is chosen and it is missing.
+      - [x] *Install RawTherapee from the app* (done 2026-11-29). Choosing
+        "develop from sensor data" when it is missing asks, then downloads the
+        5.13 release zip from RawTherapee's GitHub releases (Windows x64 and
+        arm64; 116 MB), compares it with a SHA-256 kept in `rawengine.py`,
+        unpacks it into the app's tools folder, checks that it starts, and
+        switches the folder to it (job `engine_install`). Not in the installer:
+        that would add 116 MB for a converter most shoots do not use. Run for
+        real on Windows x64 through the app, then two CR3 files converted with
+        the downloaded copy. Not tried: arm64, a download cut off half way.
+        A newer RawTherapee means a new version and checksum in the code.
+        It is unzipped, not installed: nothing in Windows' list of apps. So it
+        is removed from the app (Clean up > "Kept by the app, for every
+        folder", tried in the app) and by the uninstaller
+        (`app/resources/installer.nsh`, skipped during an update; the installer
+        builds with it, but an uninstall was not run). A folder set to the
+        engine uses the camera's JPEG again once it is gone.
       - [ ] *Speed.* Two exiftool calls per photo make the camera route slower
         than it needs to be (about 1.2 s a photo).
 - [ ] **F. iPhone HDR.** Corrected copies of HEIC photos are written as JPEG,
