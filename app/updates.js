@@ -96,7 +96,10 @@ async function download() {
 function install() {
   if (!updater || status.state !== 'ready') return;
   app.isQuitting = true;
-  updater.quitAndInstall(true, true);   // quietly, and start the new version afterwards
+  // Not silently: the installer shows its progress bar, since unpacking takes a
+  // minute and an app that vanishes with nothing on screen looks broken. The new
+  // version starts by itself afterwards.
+  updater.quitAndInstall(false, true);
 }
 
 function act(action) {

@@ -285,6 +285,11 @@ Not part of 1-6, still to do:
       `settings.json`, which holds nothing about photo folders). Tested against
       a local feed up to "available"; download and install are untested until
       there are two real releases.
+      Released: 0.3.1 on 2026-11-28 (first public release); a second machine
+      installed 0.3.0, passed an independent check with nothing else installed,
+      and updated itself to 0.3.1. 0.3.2: one copy of the app at a time, the
+      installer shows its progress during an update, set-aside videos play in
+      the app.
 - [ ] **Try macOS and Linux.** Same code and setup script, but only Windows has
       been run so far.
 - [ ] **AI adjudication (`decide`).** Deferred by decision on 2026-11-28: to be

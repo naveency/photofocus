@@ -59,6 +59,8 @@ const query = (o) => new URLSearchParams(o).toString();
 const imgUrl = (kind, id, extra) =>
   `${S.base}/img?${query({ root: S.root, id, kind, t: S.token, v: S.stamp, ...(extra || {}) })}`;
 const fileUrl = (id) => `${S.base}/file?${query({ root: S.root, id, t: S.token })}`;
+// The same for a file that has been set aside, known by the record of its move.
+const asideFileUrl = (move) => `${S.base}/file?${query({ root: S.root, move, t: S.token })}`;
 
 let toastTimer = 0;
 function toast(message) {
@@ -80,6 +82,7 @@ function ask({ title, body, ok, danger, info, wide }) {
     $('modal').hidden = false;
     const done = (answer) => {
       $('modal').hidden = true;
+      $('modal-body').replaceChildren();   // a video in the box stops playing with it
       $('modal-ok').onclick = $('modal-cancel').onclick = null;
       resolve(answer);
     };
@@ -874,9 +877,8 @@ function viewPhotos(view) {
     ask({
       title: p.rel_path, wide: true, ok: kept ? 'Adjust colour' : 'Close', info: !kept,
       body: h('div', {},
-        p.kind === 'video' && !isAside(p)
-          ? h('video', { class: 'aside-large', controls: true, src: fileUrl(p.file_id) })
-          : p.kind === 'video' ? h('p', { class: 'muted' }, `A video in _${p.where}. Open that folder to play it.`)
+        p.kind === 'video'
+          ? h('video', { class: 'aside-large', controls: true, src: isAside(p) ? asideFileUrl(p.move_id) : fileUrl(p.file_id) })
           : h('img', { class: 'aside-large', alt: '', src: isAside(p) ? imgUrl('aside-view', p.move_id) : imgUrl('view', p.file_id) }),
         h('p', { class: 'muted small-text' }, facts),
         infoSection(isAside(p) ? { move: p.move_id } : { id: p.file_id })),
@@ -891,9 +893,7 @@ function viewPhotos(view) {
   const more = () => {
     for (const p of shown.slice(next, next + 120)) {
       const [cls, label] = WHERE_TAG[p.where];
-      const pic = p.kind === 'video' && isAside(p)
-        ? h('div', { class: 'novid muted' }, 'video')
-        : h('img', { loading: 'lazy', alt: '', src: isAside(p) ? imgUrl('aside', p.move_id) : imgUrl('thumb', p.file_id) });
+      const pic = h('img', { loading: 'lazy', alt: '', src: isAside(p) ? imgUrl('aside', p.move_id) : imgUrl('thumb', p.file_id) });
       const tick = canPick(p) ? h('input', {
         type: 'checkbox', class: 'tick', checked: S.allSel.has(p.file_id), title: 'Tick to keep or set aside',
         onclick: (e) => e.stopPropagation(),
@@ -1038,15 +1038,15 @@ function viewAside(view, bar, note, files, folder) {
     })) startJob('restore', { move_ids: list.map((f) => f.id) });
   };
   const grid = h('div', { class: 'grid' }, files.map((f) => {
-    const pic = f.kind === 'video'
-      ? h('div', { class: 'novid muted' }, 'video')
-      : h('img', { loading: 'lazy', alt: '', src: imgUrl('aside', f.id) });
+    const pic = h('img', { loading: 'lazy', alt: '', src: imgUrl('aside', f.id) });
     const open = () => {
-      if (f.kind === 'video') return;
       ask({
         title: f.from, ok: f.blocked ? 'Close' : 'Put back', info: f.blocked,
         wide: true,
-        body: h('div', {}, h('img', { class: 'aside-large', alt: '', src: imgUrl('aside-view', f.id) }),
+        body: h('div', {},
+          f.kind === 'video'
+            ? h('video', { class: 'aside-large', controls: true, src: asideFileUrl(f.id) })
+            : h('img', { class: 'aside-large', alt: '', src: imgUrl('aside-view', f.id) }),
           infoSection({ move: f.id })),
       }).then((yes) => { if (yes && !f.blocked) putBack([f], `Put ${f.name} back?`); });
     };

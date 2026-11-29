@@ -200,7 +200,21 @@ async function clearOldTraces() {
   } catch (e) { /* in use or already gone: nothing to do */ }
 }
 
+// One copy at a time. Two copies would each run an engine on the same folders,
+// and an update cannot replace the files of a copy that is still open. Starting
+// the app again brings the open window forward instead. (Not for the screenshot
+// runs used in development, which must work beside an open app.)
+const only = process.env.PHOTOFOCUS_SHOTS ? true : app.requestSingleInstanceLock();
+if (!only) app.quit();
+app.on('second-instance', () => {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+});
+
 app.whenReady().then(async () => {
+  if (!only) return;
   await clearOldTraces();
   try {
     await startEngine();

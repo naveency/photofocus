@@ -34,7 +34,8 @@ def listing(conn, root: Path) -> list[dict]:
 
 
 def thumb(conn, root: Path, move_id: int, edge: int = 360) -> Path | None:
-    """An upright JPEG of a set-aside photo, made once and kept in the cache."""
+    """An upright JPEG of a set-aside photo (or a frame of a set-aside video),
+    made once and kept in the cache."""
     row = conn.execute("SELECT to_path FROM moves WHERE id=?", (move_id,)).fetchone()
     if row is None:
         return None
@@ -68,7 +69,16 @@ def thumb(conn, root: Path, move_id: int, edge: int = 360) -> Path | None:
                 raw.draft("RGB", (edge, edge))
                 im = ImageOps.exif_transpose(raw).convert("RGB")
         else:
-            return None   # a video: shown by name only
+            # A video: one frame from a second in (or the first, for a shorter clip).
+            import subprocess
+
+            for at in ("1", "0"):
+                subprocess.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-ss", at, "-i", str(src),
+                                "-frames:v", "1", "-vf", f"scale={edge}:-2", str(dest)],
+                               capture_output=True, timeout=120)
+                if dest.exists():
+                    return dest
+            return None
         im.thumbnail((edge, edge))
         im.save(dest, "JPEG", quality=82)
         return dest

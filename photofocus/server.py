@@ -609,6 +609,11 @@ def _original(q) -> Path:
     root = _root(q.get("root"))
     conn = _connect(root)
     try:
+        if q.get("move"):   # a file set aside: `move` is the record of its move
+            moved = conn.execute("SELECT to_path FROM moves WHERE id=?", (int(q["move"]),)).fetchone()
+            if moved is None or not (root / moved["to_path"]).is_file():
+                raise ApiError(404, "the file is no longer there")
+            return root / moved["to_path"]
         row = conn.execute("SELECT rel_path FROM files WHERE id=?",
                            (int(q.get("id") or 0),)).fetchone()
     finally:
