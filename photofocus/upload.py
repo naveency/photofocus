@@ -15,14 +15,19 @@ At the destination everything goes under the folder's own name, so two shoots
 sent to the same place stay apart:
   folder   <destination>/<folder name>/<path>
   s3       <prefix>/<folder name>/<path>
-  gphotos  an album named after the folder, made on the first upload"""
+  gphotos  an album named after the folder, made on the first upload
+
+A folder destination can also be sent flat: every file directly in
+<destination>/<folder name>, whatever subfolder it is in here (see _flatten).
+What was sent flat is recorded apart from what was sent with its subfolders,
+since the files end up in different places."""
 
 from __future__ import annotations
 
 import mimetypes
 import shutil
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from photofocus import db, destinations
 from photofocus.media import FIXED_DIRNAME
@@ -51,18 +56,56 @@ def _files(conn, root: Path, what: str) -> list[dict]:
     return out
 
 
-def plan(conn, root: Path, dest_id: str, what: str) -> dict:
+def _flatten(files: list[dict]) -> int:
+    """Set each file's place at the destination ("to") to a bare file name.
+    Returns how many had to be renamed.
+
+    Two files with the same name in different subfolders would land on each
+    other, so those in a subfolder get it added to the name: 2026-11-28/a.jpg
+    becomes "a (2026-11-28).jpg". The name comes from the file's own path, so
+    a later upload gives the same file the same name. Names are compared
+    without regard to case, as Windows does."""
+    count: dict[str, int] = {}
+    for f in files:
+        key = PurePosixPath(f["rel"]).name.lower()
+        count[key] = count.get(key, 0) + 1
+    used: set[str] = set()
+    renamed = 0
+    for f in files:
+        rel = PurePosixPath(f["rel"])
+        name = rel.name
+        if count[name.lower()] > 1 and rel.parent.parts:
+            name = f"{rel.stem} ({' '.join(rel.parent.parts)}){rel.suffix}"
+        n = 1
+        while name.lower() in used:    # only when a made name is itself taken
+            n += 1
+            name = f"{rel.stem} ({' '.join(rel.parent.parts) or 'copy'} {n}){rel.suffix}"
+        used.add(name.lower())
+        renamed += name != rel.name
+        f["to"] = name
+    return renamed
+
+
+def plan(conn, root: Path, dest_id: str, what: str, flat: bool = False) -> dict:
     """What an upload would send: every file of the set, and which of them are
-    not at the destination yet (or have changed since they were sent)."""
+    not at the destination yet (or have changed since they were sent). `flat`
+    is for a folder destination only: no subfolders there."""
     if what not in WHAT:
         raise UploadError("unknown choice of what to upload")
+    record = what + ("|flat" if flat else "")
     sent = {r["rel_path"]: (r["size"], r["mtime"]) for r in conn.execute(
-        "SELECT rel_path, size, mtime FROM uploads WHERE dest_id=? AND what=?", (dest_id, what))}
+        "SELECT rel_path, size, mtime FROM uploads WHERE dest_id=? AND what=?", (dest_id, record))}
     files = _files(conn, root, what)
+    renamed = 0
+    if flat:
+        renamed = _flatten(files)
+    else:
+        for f in files:
+            f["to"] = f["rel"]
     todo = [f for f in files if sent.get(f["rel"]) != (f["size"], f["mtime"])]
     last = conn.execute("SELECT MAX(uploaded_at) FROM uploads WHERE dest_id=? AND what=?",
-                        (dest_id, what)).fetchone()[0]
-    return {"files": files, "todo": todo, "last": last,
+                        (dest_id, record)).fetchone()[0]
+    return {"files": files, "todo": todo, "last": last, "record": record, "renamed": renamed,
             "total": len(files), "pending": len(todo),
             "bytes": sum(f["size"] for f in files), "pending_bytes": sum(f["size"] for f in todo)}
 
@@ -85,7 +128,7 @@ def _sender(dest: dict, root: Path, conn):
                 raise UploadError("the destination is inside this photo folder; choose another place")
 
         def send(f, tick):
-            target = base / name / f["rel"]
+            target = base / name / f["to"]
             if target.is_file() and target.stat().st_size == f["size"]:
                 return str(target)   # already there, the same size: nothing to do
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -140,7 +183,8 @@ def test(dest_id: str) -> None:
     check()
 
 
-def run(conn, root: Path, dest_id: str, what: str, progress=None, check=None) -> dict:
+def run(conn, root: Path, dest_id: str, what: str, progress=None, check=None,
+        flat: bool = False) -> dict:
     """Send what is pending. Returns {"sent", "failed": [(file, why)], "bytes", "left"}.
     A file that fails does not stop the rest; three failures in a row do, since
     by then the cause is the connection or the destination, not the file."""
@@ -149,7 +193,8 @@ def run(conn, root: Path, dest_id: str, what: str, progress=None, check=None) ->
         raise UploadError("that destination no longer exists")
     ready, send = _sender(dest, root, conn)
     ready()
-    todo = plan(conn, root, dest_id, what)["todo"]
+    planned = plan(conn, root, dest_id, what, flat and dest["kind"] == "folder")
+    todo, record = planned["todo"], planned["record"]
     total = sum(f["size"] for f in todo) or 1
     done_bytes = sent = streak = 0
     failed: list[tuple[str, str]] = []
@@ -171,7 +216,7 @@ def run(conn, root: Path, dest_id: str, what: str, progress=None, check=None) ->
             continue
         streak = 0
         conn.execute("INSERT OR REPLACE INTO uploads (dest_id, what, rel_path, size, mtime, uploaded_at, remote) "
-                     "VALUES (?,?,?,?,?,?,?)", (dest_id, what, f["rel"], f["size"], f["mtime"], time.time(), remote))
+                     "VALUES (?,?,?,?,?,?,?)", (dest_id, record, f["rel"], f["size"], f["mtime"], time.time(), remote))
         conn.commit()   # per file: an upload that is stopped keeps what it has sent
         sent += 1
         done_bytes += f["size"]

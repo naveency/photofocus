@@ -279,9 +279,9 @@ def api_info(q, body):
 
 def api_destinations(q, body):
     """The destinations, and for an open folder how much of it each has had."""
-    from photofocus import destinations, gphotos, upload
+    from photofocus import db, destinations, gphotos, upload
 
-    out = {"kinds": destinations.schema(), "destinations": destinations.listing()}
+    out = {"kinds": destinations.schema(), "destinations": destinations.listing(), "flat": False}
     for d in out["destinations"]:
         d["signin"] = gphotos.status(d["id"]) if d["kind"] == "gphotos" else None
     if q.get("root"):
@@ -289,11 +289,14 @@ def api_destinations(q, body):
         if _indexed(root):
             conn = _connect(root)
             try:
+                # This folder's choice: a folder destination gets no subfolders.
+                out["flat"] = db.get_option(conn, "upload_flat") == "1"
                 for d in out["destinations"]:
                     d["progress"] = {}
                     for what in upload.WHAT:
-                        p = upload.plan(conn, root, d["id"], what)
-                        d["progress"][what] = {k: p[k] for k in ("total", "pending", "bytes", "pending_bytes", "last")}
+                        p = upload.plan(conn, root, d["id"], what, out["flat"] and d["kind"] == "folder")
+                        d["progress"][what] = {k: p[k] for k in ("total", "pending", "bytes", "pending_bytes",
+                                                                 "last", "renamed")}
             finally:
                 conn.close()
     return out
@@ -370,7 +373,7 @@ def api_option(q, body):
 
     root = _root(body.get("root"))
     key, value = str(body.get("key")), str(body.get("value"))
-    allowed = {"raw_source": fix.RAW_SOURCES, "reviewed": ("0", "1")}
+    allowed = {"raw_source": fix.RAW_SOURCES, "reviewed": ("0", "1"), "upload_flat": ("0", "1")}
     if value not in allowed.get(key, ()):
         raise ApiError(400, "unknown option")
     conn = _connect(root)

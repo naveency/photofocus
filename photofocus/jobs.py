@@ -306,7 +306,8 @@ def _upload(job: Job, conn, root: Path, opts: dict) -> dict:
     what = str(opts.get("what") or "fixed")
     try:
         st = upload.run(conn, root, str(opts.get("dest")), what,
-                        progress=job.begin("Uploading"), check=job.check)
+                        progress=job.begin("Uploading"), check=job.check,
+                        flat=bool(opts.get("flat")))
     except Cancelled:
         raise
     except Exception as e:  # noqa: BLE001

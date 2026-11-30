@@ -596,6 +596,7 @@ const STEP_HELP = {
   6: [
     ['What to upload.', 'The _fixed folder is the finished set: corrected copies and the kept videos. The Upload tab can send that, or the kept originals as they came from the camera.'],
     ['Where to.', 'A destination is set up once on the Upload tab and then used for any folder: another folder or drive, an Amazon S3 bucket (or a compatible service), or Google Photos.'],
+    ['Without subfolders.', 'For a folder or drive, the Upload tab can put every file in one folder instead of keeping this folder\'s subfolders. Two files with the same name are kept apart: the one in a subfolder gets the subfolder added to its name.'],
     ['Running it again.', 'Only files that are new or changed since the last upload are sent, so an upload that was stopped is simply started again. Nothing is ever deleted at the destination.'],
     ['What stays here.', 'Your originals, the set-aside photos in _dupes and _rejected and the copies in _fixed all remain in this folder until you remove them yourself.'],
   ],
@@ -1823,17 +1824,33 @@ function viewUpload(view) {
     h('div', { class: 'toolbar' }, h('span', {}, 'What to send:'), what,
       h('span', { class: 'muted small-text' }, S.uploadWhat === 'fixed'
         ? (counts.fixed ? 'Corrected copies and the kept videos.' : 'Nothing has been written to _fixed yet: write the copies first (step 5 on the Overview).')
-        : 'The files as they came from the camera, leaving out everything set aside.')));
+        : 'The files as they came from the camera, leaving out everything set aside.')),
+    h('label', { class: 'toolbar', title: 'For a folder or drive. Files with the same name in different subfolders get the subfolder added to their name, so none replaces another.' },
+      h('input', {
+        type: 'checkbox', checked: !!S.dest.flat, disabled: busy(),
+        onchange: async (e) => {
+          try {
+            await api('/api/option', { root: S.root, key: 'upload_flat', value: e.target.checked ? '1' : '0' });
+          } catch (err) { toast(err.message); }
+          loadDest();
+        },
+      }),
+      h('span', {}, 'To a folder or drive: put every file in one folder, without subfolders'),
+      h('span', { class: 'muted small-text' }, 'Kept for this folder. A set already sent one way is sent in full the other way.')));
 
   const upload = async (d) => {
     const p = d.progress[S.uploadWhat];
+    const flat = S.dest.flat && d.kind === 'folder';
     if (await ask({
       title: `Upload to ${d.name}?`,
       body: `${plural(p.pending, 'file')} (${bytes(p.pending_bytes)}) will be sent` +
         (p.total > p.pending ? `; the other ${p.total - p.pending} are already there.` : '.') +
-        (d.kind === 'gphotos' ? ' They go into an album named after this folder.' : ' They go under a folder named after this one.'),
+        (d.kind === 'gphotos' ? ' They go into an album named after this folder.'
+          : flat ? ' They all go into one folder named after this one, without subfolders.' +
+            (p.renamed ? ` ${plural(p.renamed, 'file')} sharing a name with another ${p.renamed === 1 ? 'gets its' : 'get their'} subfolder added to the name.` : '')
+          : ' They go under a folder named after this one.'),
       ok: 'Upload',
-    })) startJob('upload', { dest: d.id, what: S.uploadWhat });
+    })) startJob('upload', { dest: d.id, what: S.uploadWhat, flat });
   };
   const test = async (d, button) => {
     button.disabled = true; button.textContent = 'Testing…';

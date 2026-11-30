@@ -368,6 +368,14 @@ Not part of 1-6, still to do:
       own OAuth client, append-only scope). Google Photos was exercised only
       against a stand-in for Google's services, never the real ones; real S3
       was not tried either.
+      2026-11-29: a folder destination can be sent flat (Upload tab, a tick
+      box kept per folder as `upload_flat`): every file directly in
+      `<destination>/<folder name>`. A file in a subfolder whose name another
+      file has too becomes `name (subfolder).ext` (`upload._flatten`). Flat
+      and nested uploads are recorded apart (`what` is `fixed|flat`), so
+      switching sends the set again in the other layout and leaves the first
+      one there. Folder destinations only; S3 keeps its paths. Run in the app
+      on four CR3, two with the same name in different subfolders.
 - [x] **Same-scene groups (looser matching).** Done 2026-11-28: shots by one
       camera moments apart with overlapping colour histograms become a group
       of kind `scene`, all kept (`scenes.py`). Per-folder level on the Review
