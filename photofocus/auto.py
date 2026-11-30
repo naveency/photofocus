@@ -3,8 +3,9 @@
 White balance is automatic already (fix.py). This does the rest of what a first
 pass over a shoot usually needs, for one photo or for every kept photo:
 
-  exposure   the middle of the picture's brightness is brought towards a
-             normal mid-tone, part of the way and never more than a stop
+  exposure   a picture whose middle is clearly dark is brought towards a
+             normal mid-tone, part of the way and never more than 0.7 stop;
+             faces that are lit well enough already stop it
   contrast   a flat picture, whose darkest and brightest parts sit close
              together, gets some
   angle      the leveling suggestion of level.py
@@ -31,12 +32,16 @@ from photofocus.db import DB_DIRNAME
 
 OPTION = "auto_adjust"   # {file_id: {"before": adjustment or null, "applied": adjustment}}
 
-_MID = 0.45          # where the middle of a normally exposed picture sits, 0 black .. 1 white
-_DARK, _BRIGHT = 0.38, 0.66   # a middle outside these is worth correcting
-_PART = 0.7          # how much of the way to go: the scene may be meant to be dark or bright
-_MAX_UP, _MAX_DOWN = 1.0, 0.5   # stops
+# Brightening is held back: the camera's meter has already exposed the shot,
+# and a dark middle is as often dark clothes or a dark wall as a dark picture.
+_MID = 0.40          # where a picture that was too dark is brought towards, 0 black .. 1 white
+_DARK, _BRIGHT = 0.30, 0.66   # a middle outside these is worth correcting
+_PART = 0.6          # how much of the way to go: the scene may be meant to be dark or bright
+_MAX_UP, _MAX_DOWN = 0.7, 0.5   # stops
 _LEAST_EV, _LEAST_CONTRAST = 0.2, 0.1   # smaller changes are not worth saving a photo again for
-_FACE_BRIGHT = 0.55  # faces darker than this are not darkened further; brighter, not brightened
+_FACE_BRIGHT = 0.55  # faces darker than this are not darkened further
+_FACE_DARK = 0.35    # only faces darker than this are brightened (skin of any tone, well lit, is above it)
+_FACE_LIT = 0.42     # ... and never beyond this
 _FLAT = 0.75         # the darkest and brightest parts are normally at least this far apart
 _MAX_CONTRAST = 0.3
 
@@ -65,8 +70,10 @@ def tone(im: Image.Image, faces: float | None = None) -> dict:
         ev = min(_MAX_UP, ev)
     elif mid > _BRIGHT and float((lum > 0.97).mean()) > 0.05:
         ev = max(-_MAX_DOWN, math.log2(_linear(0.55) / _linear(mid)) * _PART)
-    if faces is not None and ((ev < 0 and faces < _FACE_BRIGHT) or (ev > 0 and faces > _FACE_BRIGHT)):
+    if faces is not None and ev < 0 and faces < _FACE_BRIGHT:
         ev = 0.0
+    if faces is not None and ev > 0:
+        ev = 0.0 if faces >= _FACE_DARK else min(ev, math.log2(_linear(_FACE_LIT) / _linear(max(faces, 0.02))))
     ev = round(ev * 20) / 20 if abs(ev) >= _LEAST_EV else 0.0
     if ev:
         lut = np.array(adjust._tone_lut(adjust.DEFAULT | {"exposure": ev})) / 255.0
@@ -77,7 +84,8 @@ def tone(im: Image.Image, faces: float | None = None) -> dict:
 
 
 def angle(conn, root: Path, file_id: int) -> float | None:
-    """The leveling suggestion for one photo, from the picture as shot."""
+    """The leveling suggestion for one photo, from the picture as shot, turned
+    the way the user has turned it: what stands upright is judged that way up."""
     row = conn.execute(
         "SELECT f.id, f.rel_path, f.kind, s.orientation FROM files f "
         "LEFT JOIN settings s ON s.file_id=f.id WHERE f.id=?", (file_id,)).fetchone()
@@ -88,7 +96,7 @@ def angle(conn, root: Path, file_id: int) -> float | None:
     if rel is None:
         return None
     with Image.open(root / DB_DIRNAME / rel) as im:
-        return level.suggest(im)
+        return level.suggest(adjust.turned(im, adjust.load(conn).get(file_id)))
 
 
 def _tone_of(conn, root: Path, file_id: int, current: dict) -> dict | None:
@@ -151,11 +159,15 @@ def run(conn, root: Path, progress=None) -> dict:
             fid = it["id"]
             n += 1
             mine = now.get(fid)
-            if mine is not None and not (fid in held and _same(mine, held[fid]["applied"])):
+            ours = fid in held and mine is not None and _same(mine, held[fid]["applied"])
+            # Turning a photo the right way up is not an adjustment of its tone:
+            # such a photo is still auto adjusted, and stays turned.
+            only_turned = mine is not None and adjust.is_default(mine | {"turn": 0.0})
+            if mine is not None and not ours and not only_turned:
                 stats["by_hand"] += 1          # the user's own work is left alone
             else:
                 try:
-                    start = held[fid]["before"] if fid in held else None
+                    start = held[fid]["before"] if ours or (mine is None and fid in held) else mine
                     t = _tone_of(conn, root, fid, adjust.normalise(start))
                     if t is None:
                         stats["failed"] += 1

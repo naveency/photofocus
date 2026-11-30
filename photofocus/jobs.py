@@ -142,9 +142,17 @@ def _repick(job: Job, conn, root: Path, opts: dict) -> dict:
 def _organise(job: Job, conn, root: Path, opts: dict) -> dict:
     from photofocus import organise
 
-    st = organise.apply(conn, root, str(opts.get("layout") or organise.DEFAULT_LAYOUT),
-                        bool(opts.get("rename")), progress=job.begin("Moving photos into dated folders"))
-    job.say(f"Moved {st['moved']} files into dated folders"
+    layout = str(opts.get("layout") or organise.DEFAULT_LAYOUT)
+    prefix = str(opts.get("prefix") or "")
+    try:
+        prefix = organise.clean_prefix(prefix)
+    except ValueError as e:
+        raise Problem(f"Nothing was renamed: {e}.") from e
+    stay = layout == "keep"
+    st = organise.apply(conn, root, layout, bool(opts.get("rename")), prefix=prefix,
+                        progress=job.begin("Renaming photos" if stay else "Moving photos into dated folders"))
+    job.say((f"Renamed {st['moved']} files" if stay else f"Moved {st['moved']} files into dated folders")
+            + (f", named {prefix}_ and a number" if prefix and not stay else "")
             + (f"; {st['skipped']} left alone (a file with that name is already there)" if st["skipped"] else "")
             + (f"; {st['undated']} have no date and stayed put" if st["undated"] else ""))
     return st

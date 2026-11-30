@@ -36,9 +36,9 @@ const S = {
   folders: [], root: null, tab: 'overview',
   summary: null, groups: null, photos: null, photoMeta: null,
   filter: 'all', editing: null, job: null,
-  across: false, pairs: null, layout: 'year/month', rename: false,
+  across: false, pairs: null, layout: 'year/month', naming: 'keep', prefix: '',   // the Organise step's choices
   help: new Set(),   // overview steps whose help is open
-  sideBySide: false, // colour editor: as shot next to corrected
+  sideBySide: false, // editor: as shot next to corrected
   all: null, allFilter: 'all', allCamera: '', allSearch: '', allSort: 'time',   // the All photos tab
   allType: 'all',      // its second filter: 'all', 'photo' or 'video'
   reviewType: 'all',   // the same second filter on the Review tab
@@ -579,10 +579,11 @@ const STEP_HELP = {
     ['Deleting for good.', 'Only you can do that, from the Clean up tab, once you are sure. It is the one step in the app that cannot be undone.'],
   ],
   4: [
-    ['What it does.', 'Moves the kept photos and videos into folders named by the date they were taken, for example 2026 / 05.'],
-    ['The layout list.', 'Choose year, year and month, or year, month and day.'],
-    ['Date in file names.', 'Also puts the date and time in front of each name, for example 20260501_101500_IMG_1234.JPG, so files sort by time everywhere.'],
-    ['What stays together.', 'A RAW, its JPEG and a Live Photo clip always move as one. Files with no capture date stay where they are.'],
+    ['What it does.', 'Moves the kept photos and videos into folders named by the date they were taken, gives them new names, or both.'],
+    ['The folders list.', 'Choose year, year and month, or year, month and day; the example shows this folder\'s earliest photo. Or leave the folders as they are and only rename.'],
+    ['Date in front.', 'Puts the date and time in front of each name, so files sort by time everywhere.'],
+    ['A name and a number.', 'Type a name such as Diwali and every kept photo becomes Diwali_001, Diwali_002 and so on, in the order they were taken. The number is as wide as the shoot needs, so the files sort correctly. Photos with no date come last. A photo you set aside after it was numbered keeps its number, so it can always be put back; that number stays unused until the photo is deleted for good.'],
+    ['What stays together.', 'A RAW, its JPEG and a Live Photo clip always move as one and share a number. Unless they are being numbered, files with no capture date stay as they are.'],
     ['Optional and undoable.', 'Skip it if you like your folder as it is. "Undo last organise" puts everything back.'],
   ],
   5: [
@@ -590,7 +591,7 @@ const STEP_HELP = {
     ['How colour is corrected.', 'White balance is judged for each photo and evened out across photos taken together, so a burst does not come out a different colour in each frame. Corrected photos get _wb at the end of their name.'],
     ['RAW: camera\'s own picture.', 'Uses the full-size picture the camera stores inside every RAW file. Fast, about a second a photo, with the camera\'s colour, noise reduction and lens correction. Right for most shoots.'],
     ['RAW: develop from sensor data.', 'Converts the RAW with RawTherapee in the background. Choose it when photos need a large exposure or colour change, or have blown highlights. About 6 seconds a photo and larger files. It applies to the whole folder.'],
-    ['Adjust colour.', 'Opens the Colour tab, where you can change any photo by hand: white balance amount, warmth, tint, exposure, contrast, saturation and leveling. "Auto adjust" there sets exposure, contrast and leveling for one photo or for all of them, and can be undone.'],
+    ['Edit photos.', 'Opens the Edit tab, where you can change any photo by hand: rotate it, level it, and set white balance amount, warmth, tint, exposure, contrast and saturation. "Auto adjust" there sets exposure, contrast and leveling for one photo or for all of them, and can be undone.'],
     ['Running it again.', 'Only what changed is rewritten: photos you adjusted, a different RAW choice, or picks you changed. Copies of photos you have since set aside are removed from _fixed.'],
   ],
   6: [
@@ -690,9 +691,9 @@ function viewOverview(view) {
         : (s.fixed ? `_fixed is up to date: ${s.fixed_changed} colour-corrected, ${s.fixed - s.fixed_changed} left as shot because they needed nothing` +
             `${count('video') ? `, plus ${plural(count('video'), 'video')} copied as ${count('video') === 1 ? 'it is' : 'they are'}` : ''}. ` : '')) +
       'Every kept photo and video gets a copy in _fixed; colour is corrected only where it needs it. ' +
-      (s.adjusted ? `${plural(s.adjusted, 'photo')} adjusted.` : 'Adjust individual photos under Colour first if you like.'),
+      (s.adjusted ? `${plural(s.adjusted, 'photo')} adjusted.` : 'Change individual photos under Edit first if you like.'),
       count('raw') ? rawChoice(s.raw) : null,
-      h('button', { class: 'btn', onclick: () => setTab('colour') }, 'Adjust colour'),
+      h('button', { class: 'btn', onclick: () => setTab('colour') }, 'Edit photos'),
       act(5, s.fixed ? 'Write copies again' : 'Write copies', () => startJob('fix'), null, ['fix', 'Writing copies…'])),
     step(6, state(6, false, 'later'), 'Upload',
       s.fixed
@@ -778,37 +779,54 @@ async function installEngine(raw) {
 }
 
 function organiseStep(step, s) {
-  const layout = h('select', { title: 'Folder layout', onchange: (e) => { S.layout = e.target.value; } },
-    [['year/month', '2026 / 05'], ['year/month/day', '2026 / 05 / 01'], ['year', '2026']]
+  // The examples in the lists use this folder's own earliest photo, so they
+  // read like the folders and names that will be made.
+  const [y, m, d] = (s.first_date || new Date().toLocaleDateString('en-CA')).split('-');
+  const layout = h('select', { title: 'Which folders the photos go into, by the date each was taken', onchange: (e) => { S.layout = e.target.value; } },
+    [['year/month', `Folders: ${y} / ${m}`], ['year/month/day', `Folders: ${y} / ${m} / ${d}`], ['year', `Folders: ${y}`],
+      ['keep', 'Leave folders as they are']]
       .map(([value, label]) => h('option', { value, selected: value === S.layout }, label)));
-  const rename = h('input', { type: 'checkbox', checked: S.rename, onchange: (e) => { S.rename = e.target.checked; } });
-  return step(4, s.organise_undoable ? 'done' : 'optional', 'Organise into dated folders',
-    'Move the kept photos and videos into folders by capture date. Recorded, so it can be undone.',
+  const naming = h('select', { title: 'What the files are called afterwards', onchange: (e) => { S.naming = e.target.value; render(); } },
+    [['keep', 'Keep file names'], ['date', `Date in front: ${y}${m}${d}_101500_IMG_1234`], ['prefix', 'A name and a number']]
+      .map(([value, label]) => h('option', { value, selected: value === S.naming }, label)));
+  const shots = s.summary && s.summary.files ? String(s.summary.files).length : 3;
+  const prefix = S.naming !== 'prefix' ? null : h('input', {
+    type: 'text', class: 'find', placeholder: 'Name, e.g. Diwali', value: S.prefix, spellcheck: false, maxlength: 60,
+    title: `Photos are numbered in the order they were taken: Diwali_${'1'.padStart(shots, '0')}, Diwali_${'2'.padStart(shots, '0')} … A RAW and its JPEG share a number.`,
+    oninput: (e) => { S.prefix = e.target.value; },
+  });
+  return step(4, s.organise_undoable ? 'done' : 'optional', 'Organise and rename',
+    'Move the kept photos and videos into folders by capture date, rename them, or both. Recorded, so it can be undone.',
     s.organise_undoable ? h('button', { class: 'btn', disabled: busy(), onclick: undoOrganise }, `Undo last organise (${s.organise_undoable})`) : null,
-    layout, h('label', { class: 'check', title: 'e.g. 20260501_101500_IMG_1234.JPG' }, rename, 'Date in file names'),
+    layout, naming, prefix,
     h('button', { class: 'btn', disabled: busy(), onclick: organise },
       busy() && S.job.root === S.root && S.job.action === 'organise' ? 'Organising…' : 'Organise…'));
 }
 
 async function organise() {
   if (busy()) { toast('Wait for the current job to finish, or stop it.'); return; }
+  const choice = { layout: S.layout, rename: S.naming === 'date', prefix: S.naming === 'prefix' ? S.prefix.trim() : '' };
+  if (S.naming === 'prefix' && !choice.prefix) { toast('Type the name the photos should get, for example Diwali.'); return; }
   let plan;
   try {
-    plan = await api(`/api/organise/plan?${query({ root: S.root, layout: S.layout, rename: S.rename ? '1' : '0' })}`);
+    plan = await api(`/api/organise/plan?${query({ root: S.root, layout: choice.layout, rename: choice.rename ? '1' : '0', prefix: choice.prefix })}`);
   } catch (e) { toast(e.message); return; }
   const notes = [
     plan.in_place ? `${plural(plan.in_place, 'file')} already in place.` : '',
-    plan.undated ? `${plural(plan.undated, 'file')} with no capture date will stay where they are.` : '',
+    plan.undated ? `${plural(plan.undated, 'file')} with no capture date will stay as they are.` : '',
     plan.conflicts ? `${plural(plan.conflicts, 'file')} would collide with an existing name and will stay.` : '',
   ].filter(Boolean).join(' ');
-  if (!plan.files) { toast(`Nothing to move. ${notes}`); return; }
+  if (!plan.files) { toast(`Nothing to do. ${notes}`); return; }
+  const what = [
+    plan.moving ? `${plural(plan.moving, 'file')} will move into ${plural(plan.folders, 'folder')} inside this folder` : '',
+    plan.renaming ? `${plural(plan.renaming, 'file')} will get a new name` : '',
+  ].filter(Boolean).join(', and ');
   const body = h('div', {},
-    h('div', {}, `${plural(plan.files, 'file')} will move into ${plural(plan.folders, 'folder')} inside this folder. ` +
-      `Nothing is deleted, and "Undo last organise" puts them back. ${notes}`),
+    h('div', {}, `${what}. Nothing is deleted, and "Undo last organise" puts them back with their old names. ${notes}`),
     h('div', { class: 'plan-list' }, plan.examples.map((m) => h('div', {}, `${m.from}  →  ${m.to}`)),
       plan.files > plan.examples.length ? h('div', {}, `… and ${plan.files - plan.examples.length} more`) : null));
-  if (await ask({ title: `Organise ${plural(plan.files, 'file')}?`, body, ok: 'Organise' })) {
-    startJob('organise', { layout: S.layout, rename: S.rename });
+  if (await ask({ title: `${plan.moving ? 'Organise' : 'Rename'} ${plural(plan.files, 'file')}?`, body, ok: plan.moving ? 'Organise' : 'Rename' })) {
+    startJob('organise', choice);
   }
 }
 
@@ -975,7 +993,7 @@ function viewPhotos(view) {
       p.copy === 'corrected' ? 'copy colour-corrected' : p.copy === 'as_shot' ? 'copy left as shot' : null, p.look]
       .filter(Boolean).join(' · ');
     ask({
-      title: p.rel_path, wide: true, ok: kept ? 'Adjust colour' : 'Close', info: !kept,
+      title: p.rel_path, wide: true, ok: kept ? 'Edit' : 'Close', info: !kept,
       body: h('div', {},
         p.kind === 'video'
           ? h('video', { class: 'aside-large', controls: true, src: isAside(p) ? asideFileUrl(p.move_id) : fileUrl(p.file_id) })
@@ -1384,7 +1402,8 @@ function viewerRole(role) {
   if (!m.moved && (m.role === 'move') !== (role === 'move')) setRole(g, [m], role);
 }
 
-// ---------------------------------------------------------------- colour
+// ---------------------------------------------------------------- edit
+// (The tab is still called 'colour' in the code: it began as colour only.)
 const SLIDERS = [
   ['amount', 'White balance correction', 0.05, (v) => `${Math.round(v * 100)}%`],
   ['temp', 'Warmth (cooler ↔ warmer)', 0.02, (v) => signed(v * 100)],
@@ -1392,7 +1411,7 @@ const SLIDERS = [
   ['exposure', 'Exposure', 0.05, (v) => `${v > 0 ? '+' : ''}${v.toFixed(2)} EV`],
   ['contrast', 'Contrast', 0.02, (v) => signed(v * 100)],
   ['saturation', 'Saturation', 0.02, (v) => signed(v * 100)],
-  ['angle', 'Level (turn the picture)', 0.1, (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}°`],
+  ['angle', 'Level (straighten a tilt)', 0.1, (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}°`],
 ];
 const signed = (v) => `${v > 0 ? '+' : ''}${Math.round(v)}`;
 const adjKey = (adj) => JSON.stringify(adj || {});
@@ -1533,6 +1552,16 @@ function viewEditor(view) {
     saveTimer = setTimeout(() => save([p.file_id]), 400);
   };
 
+  // Rotate: a quarter turn at a time, for a photo on its side or upside down.
+  const turnNote = h('span', { class: 'muted small-text' });
+  const turnSync = () => { turnNote.textContent = ['', 'Turned right', 'Turned upside down', 'Turned left'][adj.turn || 0]; };
+  const turn = (by) => { adj.turn = (((adj.turn || 0) + by) % 4 + 4) % 4; turnSync(); changed(); };
+  const rotate = h('div', { class: 'editor-row' },
+    h('button', { class: 'btn', title: 'Turn a quarter turn anticlockwise', onclick: () => turn(-1) }, '\u27F2 Rotate left'),
+    h('button', { class: 'btn', title: 'Turn a quarter turn clockwise', onclick: () => turn(1) }, '\u27F3 Rotate right'),
+    turnNote);
+  turnSync();
+
   const rows = SLIDERS.map(([key, label, step, fmt]) => {
     const val = h('span', { class: 'val' });
     const row = h('div', { class: 'slider' });
@@ -1617,26 +1646,27 @@ function viewEditor(view) {
       h('div', {}, h('b', {}, p.rel_path),
         h('div', { class: 'muted small-text' }, `${index + 1} of ${S.photos.length} · ${p.kind === 'raw' ? 'RAW' : 'photo'} · ${wb}`)),
       h('div', { class: 'editor-row' }, auto),
+      rotate,
       rows,
       h('div', { class: 'editor-row' },
         split,
         compare,
-        h('button', { class: 'btn', onclick: () => { rows.forEach((r) => r._reset()); changed(); } }, 'Reset')),
+        h('button', { class: 'btn', onclick: () => { rows.forEach((r) => r._reset()); adj.turn = 0; turnSync(); changed(); } }, 'Reset')),
       sceneMates.length > 1 ? h('button', {
         class: 'btn', title: 'Photos taken within 90 seconds of each other are one scene',
         onclick: () => {
-          // Colour and tone go to the whole scene; each photo keeps its own leveling.
+          // Colour and tone go to the whole scene; each photo keeps its own leveling and turning.
           clearTimeout(saveTimer);
           const others = sceneMates.filter((x) => x.file_id !== p.file_id);
           save([p.file_id])
             .then(() => api('/api/adjust', { root: S.root, file_ids: others.map((x) => x.file_id), adj, keep_angle: true }))
             .then(() => {
               for (const x of others) {
-                const mine = { ...adj, angle: (x.adj && x.adj.angle) || 0 };
+                const mine = { ...adj, angle: (x.adj && x.adj.angle) || 0, turn: (x.adj && x.adj.turn) || 0 };
                 const same = Object.keys(defaults).every((k) => Math.abs(mine[k] - defaults[k]) < 1e-6);
                 x.adj = same ? null : mine; x.fixed_stale = !!x.fixed;
               }
-              toast(`Applied to ${sceneMates.length} photos of this scene. Each keeps its own leveling.`);
+              toast(`Applied to ${sceneMates.length} photos of this scene. Each keeps its own leveling and rotation.`);
             })
             .catch((e) => toast(e.message));
         },
@@ -1689,7 +1719,7 @@ function viewCleanup(view) {
         line(S.summary.reset
           ? `The ${plural(r.fixed, 'corrected copy', 'corrected copies')} in _fixed ${r.fixed === 1 ? 'is' : 'are'} deleted. They are copies the app made; your originals are not touched.`
           : 'The corrected copies in _fixed are deleted. They are copies the app made; your originals are not touched.'),
-        line('The index is removed: your picks, colour adjustments and the scan results are forgotten.')),
+        line('The index is removed: your picks, edits and the scan results are forgotten.')),
       h('p', {}, 'None of your own photos or videos is deleted or changed. If another file now sits where one of them has to go back to, ' +
         'that file stays where it is, nothing is removed, and you are told which one.'),
       h('p', {}, 'This cannot be undone: getting the same result again means scanning and choosing again.'));
@@ -1698,7 +1728,7 @@ function viewCleanup(view) {
   const removeIndex = async () => {
     if (await ask({
       title: 'Remove the index?',
-      body: 'The index, the cache, your own picks, your colour adjustments and the undo history for this folder are removed. ' +
+      body: 'The index, the cache, your own picks, your edits and the undo history for this folder are removed. ' +
         'Photos, _dupes, _rejected and _fixed stay as they are, but "Undo last move" will no longer work.',
       ok: 'Remove index', danger: true,
     })) startJob('clean', { parts: ['index'] });

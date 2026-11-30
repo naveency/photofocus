@@ -410,6 +410,7 @@ def api_summary(q, body):
             "moved_aside": conn.execute("SELECT COUNT(*) FROM moves").fetchone()[0],
             "fixed": conn.execute("SELECT COUNT(*) FROM fixes").fetchone()[0],
             "organise_undoable": organise.undoable(conn),
+            "first_date": organise.first_date(conn),   # for the examples in the Organise step
             # Picks still to act on: one whose photo is already in _dupes is finished.
             "picks_by_hand": conn.execute(
                 "SELECT COUNT(*) FROM decisions d JOIN files f ON f.id = d.file_id "
@@ -606,14 +607,18 @@ def api_organise_plan(q, body):
     conn = _connect(root)
     try:
         todo = organise.plan(conn, root, q.get("layout") or organise.DEFAULT_LAYOUT,
-                             q.get("rename") == "1")
+                             q.get("rename") == "1", q.get("prefix") or "")
     except ValueError as e:
         raise ApiError(400, str(e)) from e
     finally:
         conn.close()
     moves = todo.pop("moves")
+    folder = lambda path: path.rsplit("/", 1)[0] if "/" in path else ""   # noqa: E731
     return {**todo, "files": len(moves),
-            "folders": len({m["to"].rsplit("/", 1)[0] for m in moves}),
+            "folders": len({folder(m["to"]) for m in moves}),
+            # how many change folder, and how many change name
+            "moving": sum(1 for m in moves if folder(m["to"]) != folder(m["from"])),
+            "renaming": sum(1 for m in moves if m["to"].rsplit("/", 1)[-1] != m["from"].rsplit("/", 1)[-1]),
             "examples": moves[:6]}
 
 

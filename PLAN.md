@@ -113,10 +113,31 @@ its per-photo hand work. Items 1-6 are that plan, in order (noted 2026-11-28).
 - [ ] **3. Auto tone per scene.** Exposure, highlights, shadows and contrast
       chosen automatically and kept consistent across a burst, as white balance
       already is.
+      Auto adjust (0.4.6) does exposure and contrast; highlights and shadows
+      are not done. 2026-11-29, after the user found adjusted photos "a
+      little on the lighter side": on the 16 representative photos it had
+      brightened three by +0.85 to +1.0 stop, two of them portraits that were
+      exposed correctly (dark clothes, a black fireplace pulling the middle of
+      the picture down; faces at 0.37 and 0.49 of white lifted to 0.48 and
+      0.60). Now (`auto.py`): a middle below 0.30 (was 0.38) counts as dark,
+      it is brought 0.6 of the way to 0.40 (was 0.7 of the way to 0.45), by
+      0.7 stop at most (was 1.0), and with faces only when they are darker
+      than 0.35, and never past 0.42. On the same 16: the two portraits are
+      left alone, the backlit kitchen gets +0.7. Tuned on those three photos
+      only, with the camera's JPEG as source; not tried with RawTherapee.
 - [ ] **4. Looks and sync.** Save a set of adjustments as a named look; apply it
       to a scene, a selection or the whole folder.
 - [ ] **5. Auto straighten and crop.** Detect the horizon and level it. *Covers
       the earlier "straighten" item.*
+      Rotate (2026-11-29, asked by the user, with the Colour tab renamed
+      Edit since it is no longer colour only; the tab is still `colour` in
+      the code). "Rotate left / right" in the editor turns the copy a quarter
+      turn at a time (`turn` in `adjust.py`, 0 to 3, applied before
+      leveling). Like leveling it is each photo's own, not shared across a
+      scene. A photo that is only turned still gets auto adjust, and stays
+      turned. Run in the app on three CR3: turned, auto adjusted, written
+      (4640 x 6960 from 6960 x 4640). Not done: turning several photos at
+      once from the grid, flipping, cropping by hand.
 - [ ] **6. Face-aware corrections.** Expose for faces and protect skin tones when
       correcting white balance (faces are already detected); subject and sky
       masks from a local model later.
@@ -341,6 +362,26 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
       "Keep". A photo set aside that is in no group goes into a group of kind
       `manual` ("Set aside by you"), rebuilt from the `decisions` table on every
       reapply, so the review shows it and "Move duplicates" takes it.
+- [x] **P. Rename with a name and a number** (asked and done 2026-11-29).
+      In the Organise step, now "Organise and rename": a naming list (keep
+      names, date in front, a name and a number) and a "Leave folders as they
+      are" layout, so renaming works without moving. `Diwali_001.CR3` ...:
+      kept shots in the order taken, undated last, the number as wide as the
+      count of shots, a shot's files sharing it (`organise.plan(prefix=)`).
+      Numbering again after photos have gone shifts each file onto a
+      neighbour's old name; `apply` makes those moves in an order in which
+      every target is free, so undo still works. A photo set aside after it
+      was numbered keeps its number: the kept ones are numbered around it,
+      and the gap closes only when it is deleted for good. (Giving its name
+      to a neighbour broke the index, where the name is still listed, and
+      would have left "Put back" with nowhere to put it.) "Reset this
+      folder" undoes renames with everything else, back to the camera's
+      names; checked by script on four CR3 (renamed, moved into dated
+      folders, one set aside, numbered again, reset). Run in the app on 12 CR3
+      (renamed, copies written under the new names, then moved into dated
+      folders); numbering again and undo checked by script on that folder.
+      The same day: the layout list showed made-up dates ("2026 / 05"); it
+      now shows the folder's earliest photo's date (`first_date`).
 - [ ] **O. Looser matching on request.** Repetitive shots that differ too much
       to be grouped (the same subject from other angles) are only caught by
       hand today. Offer a "find more similar shots" strength for the scan, and

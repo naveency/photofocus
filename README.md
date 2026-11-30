@@ -134,9 +134,9 @@ folder, open that folder, do the work there. Three rules hold throughout:
 
 | Tab | What you do there |
 |---|---|
-| Overview | Scan, see the counts and unusual camera settings, move the set-aside photos to `_dupes` and `_rejected` (and undo it), organise the kept photos into dated folders (and undo it), write the corrected copies. |
+| Overview | Scan, see the counts and unusual camera settings, move the set-aside photos to `_dupes` and `_rejected` (and undo it), organise the kept photos into dated folders and rename them, for example to `Diwali_001`, `Diwali_002` … (and undo it), write the corrected copies. |
 | Review | Every group as thumbnails. **Keep this** / **Set aside** changes a pick, **Keep all** says "these are not duplicates", **Back to automatic** forgets your changes in a group. Click a photo for the large viewer: arrows step through photos and groups, `K` keeps, `X` sets aside. |
-| Colour | Every kept photo as its corrected copy will look. Click one to adjust it with a live preview: how much of the automatic white balance to use, warmth, tint, exposure, contrast and saturation. An adjustment can be applied to the photo's whole scene. The **Level** slider turns a tilted photo up to 10° either way and trims the corners; **Suggest** proposes the angle from the straight lines in the picture. |
+| Edit | Every kept photo as its corrected copy will look. Click one to edit it with a live preview: **Rotate left / right** turns it a quarter turn at a time; how much of the automatic white balance to use, warmth, tint, exposure, contrast and saturation. An adjustment can be applied to the photo's whole scene. The **Level** slider turns a tilted photo up to 10° either way and trims the corners; **Suggest** proposes the angle from the straight lines in the picture. |
 | Upload | Send the finished set (`_fixed`) or the kept originals to a destination: another folder or drive, an S3 bucket (Amazon or compatible), or Google Photos. Destinations are set up once for the app; only new or changed files are sent each time. |
 | Clean up | What the app has put in the folder, with buttons to remove the cache, the index, or (permanently) the duplicates. |
 
@@ -236,9 +236,9 @@ Always look at the report before `apply`.
   distortion is corrected (darker corners are left as the lens drew them, since
   RawTherapee brightens them far more than the camera does); the tone curve is
   matched to the camera's rendering; and noise reduction is set from the ISO. It takes about
-  6 seconds a photo. The colour editor in the app shows the real conversion: a
+  6 seconds a photo. The editor in the app shows the real conversion: a
   quick picture at once, replaced by the developed one a few seconds after the
-  sliders rest. The small pictures on the Colour page use the last conversion
+  sliders rest. The small pictures on the Edit page use the last conversion
   of a photo if there is one, and the camera's JPEG otherwise.
   Without RawTherapee this falls back to the camera's JPEG.
 - With `fix --raw develop` (or `PHOTOFOCUS_RAW_SOURCE=develop`) a RAW is
