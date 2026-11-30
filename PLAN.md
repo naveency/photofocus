@@ -108,8 +108,11 @@ its per-photo hand work. Items 1-6 are that plan, in order (noted 2026-11-28).
       matched to each camera's embedded JPEG). Before building, compare both on
       a dozen real RAW files. *Covers the earlier "noise reduction and lens
       correction" item.*
-- [ ] **2. High-precision pipeline and output.** Process in 16-bit throughout
+- [x] **2. High-precision pipeline and output.** Process in 16-bit throughout
       (edits on 8-bit data can band in skies) and add a 16-bit TIFF export.
+      Done 2026-11-30 for RAW files converted by RawTherapee, the only source
+      with more than 8 bits to keep (see E). The camera's JPEG and ordinary
+      JPEGs start at 8 bits and are edited as before.
 - [ ] **3. Auto tone per scene.** Exposure, highlights, shadows and contrast
       chosen automatically and kept consistent across a burst, as white balance
       already is.
@@ -228,7 +231,7 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
         uses it unless told `--raw develop`. Fixes the EOS R6 Mark III output.
         On the real shoot: 159 photos in 196 s, 71 needed no correction and got
         the camera's JPEG untouched.
-      - [ ] *A RAW engine for photos that need more* (large exposure or white
+      - [x] *A RAW engine for photos that need more* (large exposure or white
         balance changes, highlight recovery, high ISO). Canon's own converter
         has no command line, and its developer kit cannot be shipped inside
         another tool. RawTherapee 5.13 compared on six files on 2026-11-28
@@ -242,6 +245,31 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
           before it beats the camera there.
         So: usable as the engine, not as the default. Canon's converter cannot
         be automated; darktable was not tried, since RawTherapee does the job.
+        darktable tried 2026-11-30 (asked by the user), on the 16
+        representative photos against the camera's JPEG and RawTherapee as
+        photofocus drives it. Not adopted:
+        - The released version (5.6.2) does not list the EOS R6 Mark III; its
+          source says the camera needs LibRaw 0.23. The development build
+          (5.7.0+2463) opened all 16 files of both cameras with no haze or
+          cast, and has a noise profile for both.
+        - It has nothing like RawTherapee's matching of tone to the camera's
+          JPEG. With its defaults the pictures are flatter and paler than the
+          camera's, and brightness is off by 17 levels of 255 on 2 of the 16
+          (one brighter, one darker) and by 5 to 9 on eight more
+          (RawTherapee: within 6 on all). Its bundled
+          Canon looks have none for the R6 Mark III, and the "EOS R series"
+          one put on top of the defaults came out 16 to 56 levels too bright.
+        - With no noise reduction (its default) flat areas at ISO 6400 to
+          12800 carry 1.7 to 5.4 times the camera's noise. Its profiled noise
+          reduction on automatic removes the colour noise and leaves fine
+          grain: still 1.5 to 4.8 times the camera's (RawTherapee as tuned:
+          1.2 to 2.3). Faces at ISO 8000 show more detail than either. It
+          would need the same tuning per ISO that RawTherapee got.
+        - 3 to 4 s a photo against 5 to 6 s, after 92 s on the first photo
+          ever (it prepares the graphics card once). Lens correction was not
+          switched on in darktable, so its times are a little flattering.
+        Worth another look once a release supports the camera, and only if
+        tone matching can be done on our side.
         Done 2026-11-28: `fix --raw engine` (`photofocus/rawengine.py`), with
         white balance and exposure passed into the conversion, lens correction
         on, and noise reduction set from the ISO (lighter than the bundled
@@ -294,12 +322,86 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
         softer than the camera's (its JPEG is sharpened more). Judged by eye
         on six faces and six flat areas only. Colour noise is under one level
         of 255 and was left alone.
-        Open: per photo or automatic choice of the engine; matching the
+        Open then: per photo or automatic choice of the engine; matching the
         camera's partial vignetting correction; sharpening to match the camera.
+        All done 2026-11-30 (asked by the user: "finish the rawtherapee
+        work"), with 16-bit editing and TIFF export. Measured on the 16
+        representative photos (two cameras, ISO 100 to 12800, all with one
+        lens, the EF 24-105 f/4L), each against the camera's own JPEG:
+        - *Corners* (`rawengine.corner_fit`, `match_corners`). RawTherapee's
+          vignetting correction stays off. The conversion is compared with a
+          small copy of the camera's JPEG ring by ring from the middle, and a
+          gain is fitted that is flat in the middle and only rises towards the
+          corners (1 + b x^2 + c x^3, x the squared distance from the middle),
+          then the midtones are brought down along a power curve so the whole
+          picture keeps its brightness and white stays white. Corner against
+          centre was 3 to 17 levels of 255 darker than in the camera's JPEG;
+          on 14 of the 16 it is now within 3.4, with the whole frame within
+          4.4 of the camera's. Fitted gains at the corner: 1.04 to 1.42. Two
+          photos are left as they were (11 and 12 levels): there the two
+          pictures differ in the middle of the frame (a face rendered darker
+          by the camera), which is not a lens's shape, and the fit is
+          refused. No extra conversion: about 1 s a photo.
+        - *Sharpening* (`[Sharpening]` in the profile, `rawengine.sharp_for`).
+          An unsharp mask, radius 0.6, amount 250, with RawTherapee's
+          contrast threshold so that flat areas are left alone: 40 up to ISO
+          3200, rising to 70 from ISO 8000. Steepness of the strongest edges
+          in the middle of the frame against the camera's: 0.76 to 1.07
+          before, 0.90 to 1.09 now on 15 of the 16 (one portrait with little
+          in focus reads 1.37, and read 1.07 before); noise in flat areas
+          unchanged (within 0.2 of the earlier ratio on every photo). Tried
+          and dropped: the threshold at 40 everywhere (a fifth more noise at
+          ISO 12800) and RawTherapee's capture sharpening (as good at low
+          ISO, little at ISO 6400, noise nearly doubled on one photo at ISO
+          8000). Judged by the figures and by two crops.
+        - *16 bits* (`rawengine.develop16`, `adjust.apply_tone16`,
+          `level.straighten16`). RawTherapee writes a 16-bit TIFF; turning,
+          leveling, contrast and saturation are done on those 65,536 levels,
+          and the picture is cut to 8 bits once, when the JPEG is written.
+          With contrast +80 the old order left 76 of the 256 levels of each
+          colour unused (the steps that show as bands); now none. Previews
+          in the editor are still 8-bit pictures.
+        - *TIFF export* (`fix.export_tiff`, job `tiff`). "Export 16-bit
+          TIFF…" in the editor, and for the ticked photos on All photos:
+          kept RAW photos, converted by RawTherapee with their adjustments
+          whatever the photo's source, into a folder chosen there. 16 bits,
+          deflate (lossless), the camera's details and RawTherapee's sRGB
+          colour profile copied in; 126 to 155 MB a photo. A folder inside
+          the photo folder is refused (the next scan would take the TIFFs
+          for photos). Nothing is recorded in the folder.
+        - *Automatic and per-photo source* (`fix.uses_engine`,
+          `fix.worth_engine`, table `sources`). A third choice for the
+          folder, "camera's picture, sensor data where needed" (`auto`):
+          the camera's JPEG, and RawTherapee for a photo whose exposure is
+          changed by half a stop or more, whose red or blue is changed by a
+          fifth or more, or that is darkened by a quarter stop with blown
+          highlights (1 in 100 of the picture). In the editor each RAW has
+          a source of its own: as the folder, camera's picture, or sensor
+          data. With `auto` the editor asks the engine, once the sliders
+          rest, whether this photo is now one that gets converted, and says
+          why ("exposure changed by +0.8 stops"). A copy written one way is
+          redone when the photo crosses a threshold; that is judged from the
+          white balance the copy was written with, so the count of copies
+          to write needs no pictures read. The thresholds are reasoned, not
+          measured. Not done: one decision for a whole scene (two frames of
+          a burst can fall either side of a threshold and be converted
+          differently; they then differ by the few levels RawTherapee
+          differs from the camera).
+        A conversion now takes 7 to 8 s (was 5 to 6.5). `rawengine.PROFILE`
+        is 3: copies and previews made by RawTherapee before are redone.
+        Run in the app on the 16: folder set to `auto`, one photo raised by
+        0.8 stop (note: developed from sensor data, with the reason; back to
+        +0.2, the camera's picture again), one given the engine by hand,
+        copies written (14 from the camera's JPEG, 2 by RawTherapee, 32 s),
+        a TIFF exported from the editor, which stays open. Not exercised:
+        the folder dialog of the TIFF export (the job was started directly),
+        "Auto adjust all" under `auto` (it can raise photos by up to 0.7
+        stop, so more of them would be converted), any other lens, a RAW
+        with no JPEG inside.
       - [x] *Choose the source in the app* (done 2026-11-28). A dropdown on the
         "Write corrected copies" step, per folder, stored in the folder's index
-        (`options` table). Per photo, or automatic for large corrections, is
-        still open.
+        (`options` table). Per photo, and automatic for large corrections:
+        done 2026-11-30, see above.
       - [x] *Install RawTherapee from the app* (done 2026-11-29). Choosing
         "develop from sensor data" when it is missing asks, then downloads the
         5.13 release zip from RawTherapee's GitHub releases (Windows x64 and

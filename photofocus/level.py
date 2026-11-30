@@ -39,18 +39,38 @@ _AGREE = 0.6         # this share of the line length must lean within a degree o
 _MIN_TURN = 0.3       # below this a photo is level enough to leave alone
 
 
-def straighten(im: Image.Image, angle: float) -> Image.Image:
-    """Turn the picture `angle` degrees clockwise and trim the corners away."""
-    if abs(angle) < 0.05:
-        return im
-    w, h = im.size
-    turned = im.rotate(-angle, resample=Image.BICUBIC, expand=False)
+def _trim(w: int, h: int, angle: float) -> tuple[int, int, int, int]:
+    """(left, top, right, bottom) of what is left of a w x h picture turned by
+    `angle` degrees once the empty corners are trimmed away."""
     a = math.radians(abs(angle))
     long_side, short_side = max(w, h), min(w, h)
     scale = 1.0 / (math.cos(a) + (long_side / short_side) * math.sin(a))
     cw, ch = int(w * scale) // 2 * 2, int(h * scale) // 2 * 2
     left, top = (w - cw) // 2, (h - ch) // 2
-    return turned.crop((left, top, left + cw, top + ch))
+    return left, top, left + cw, top + ch
+
+
+def straighten(im: Image.Image, angle: float) -> Image.Image:
+    """Turn the picture `angle` degrees clockwise and trim the corners away."""
+    if abs(angle) < 0.05:
+        return im
+    turned = im.rotate(-angle, resample=Image.BICUBIC, expand=False)
+    return turned.crop(_trim(*im.size, angle))
+
+
+def straighten16(a: np.ndarray, angle: float) -> np.ndarray:
+    """`straighten` for a picture held as an array (16 bits a colour): the same
+    turn and the same trim."""
+    if abs(angle) < 0.05:
+        return a
+    import cv2
+
+    h, w = a.shape[:2]
+    # Pillow turns about the middle of the picture, counting from pixel edges.
+    m = cv2.getRotationMatrix2D(((w - 1) / 2.0, (h - 1) / 2.0), -angle, 1.0)
+    turned = cv2.warpAffine(a, m, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT)
+    left, top, right, bottom = _trim(w, h, angle)
+    return np.ascontiguousarray(turned[top:bottom, left:right])
 
 
 def _lines(im: Image.Image):

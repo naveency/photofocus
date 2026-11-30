@@ -9,6 +9,7 @@ dependencies = [
     "pillow-heif>=0.16",      # HEIC/HEIF support for Pillow
     "imagehash>=4.3",         # pHash / dHash
     "numpy>=1.26",
+    "scipy>=1.11",            # fitting how far the camera lightened a RAW's corners (also needed by imagehash)
     "rawpy>=0.21",            # libraw decode fallback for RAW with no embedded preview
     "mediapipe>=0.10.14",     # face landmarks + eye-blink scores for best-shot picking;
                               # brings opencv-contrib-python (cv2: sharpness, YuNet face detector)

@@ -292,6 +292,8 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .slider .val { font-variant-numeric: tabular-nums; color: var(--muted); }
 .slider.changed .val { color: var(--accent); font-weight: 600; }
 .editor-row { display: flex; gap: .5rem; flex-wrap: wrap; }
+.editor-row select { font: inherit; padding: .35rem .5rem; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--text); width: 100%; min-width: 0; }
 
 /* modal + toast */
 #modal { position: fixed; inset: 0; z-index: 50; background: #0008; display: flex; align-items: center; justify-content: center; }

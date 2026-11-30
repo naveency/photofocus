@@ -8,12 +8,22 @@ highlights are reconstructed; lens distortion is corrected from its lens databas
 matched to the camera's own rendering, so the result looks like the camera's
 JPEG to begin with.
 
-Vignetting is left as the lens drew it. RawTherapee's database removes it in
-full, where the camera removes only part, and its tone matching looks at the
-picture before any lens correction. With it on, ten test photos from two
-cameras came out 4 to 14 levels of 255 brighter than the camera's JPEG overall
-and 15 to 40 brighter in the corners; with it off, 0 to 6 overall, the corners
-2 to 12 darker than the camera's.
+RawTherapee's own vignetting correction is off. Its database removes
+vignetting in full, where the camera removes only part, and its tone matching
+looks at the picture before any lens correction. With it on, ten test photos
+from two cameras came out 4 to 14 levels of 255 brighter than the camera's JPEG
+overall and 15 to 40 brighter in the corners; with it off, 0 to 6 overall, the
+corners 2 to 12 darker than the camera's. The corners are lightened here
+instead, as far as the camera lightened its own (see "the corners" below).
+
+Sharpening is an unsharp mask that leaves flat areas alone (RawTherapee's
+"contrast threshold"), so it sharpens edges and not noise. Without any, edges
+were 0.76 to 1.07 times as steep as in the camera's JPEG (16 photos, ISO 100 to
+12800, two cameras); with it, 0.84 to 1.11. The threshold rises with the ISO
+(_SHARP): at 40 a photo at ISO 12800 gained a fifth more noise, at 70 none.
+RawTherapee's "capture sharpening" was tried too: it did as much for edges at
+low ISO, little at ISO 6400, and nearly doubled the noise of one photo at ISO
+8000.
 
 Noise reduction is set from the ISO and kept lighter than RawTherapee's bundled
 high-ISO profile, which was found to smooth faces more than the camera does.
@@ -43,9 +53,13 @@ _MAX_LOG = math.log(3.0)   # largest per-channel gain passed to the converter
 # (ISO, luminance noise reduction 0-100); in between is interpolated on log ISO.
 _LUMA = ((800, 0.0), (1600, 12.0), (3200, 30.0), (6400, 45.0), (12800, 65.0), (51200, 80.0))
 
-# Raised when the profile below changes what a conversion looks like: copies
-# and previews made with an earlier one are then out of date.
-PROFILE = 2
+# (ISO, contrast threshold of the sharpening 0-200); in between is interpolated on log ISO.
+_SHARP = ((3200, 40.0), (8000, 70.0))
+
+# Raised when the profile below, or what is done to its result (the corners),
+# changes what a conversion looks like: copies and previews made with an
+# earlier one are then out of date.
+PROFILE = 3
 
 _PROFILE = """[Exposure]
 Auto=false
@@ -78,6 +92,16 @@ Redchro=0
 Bluechro=0
 Gamma=1.7
 Passes=1
+
+[Sharpening]
+Enabled=true
+Contrast={sharp:.0f}
+Method=usm
+Radius=0.6
+Amount=250
+Threshold=20;80;2000;1200;
+OnlyEdges=false
+HalocontrolEnabled=false
 
 [LensProfile]
 LcMode=lfauto
@@ -243,14 +267,25 @@ def install(progress=None, check=None, url: str | None = None) -> Path:
         shutil.rmtree(fresh, ignore_errors=True)
 
 
-def luma_for(iso: float | None) -> float:
-    """Luminance noise reduction strength for an ISO."""
-    if not iso or iso <= _LUMA[0][0]:
-        return 0.0
-    for (i0, v0), (i1, v1) in zip(_LUMA, _LUMA[1:]):
+def _by_iso(table, iso: float | None, below: float) -> float:
+    """A value from an (ISO, value) table, interpolated on log ISO; `below` up
+    to the table's first ISO and the last value beyond its last."""
+    if not iso or iso <= table[0][0]:
+        return below
+    for (i0, v0), (i1, v1) in zip(table, table[1:]):
         if iso <= i1:
             return v0 + (v1 - v0) * math.log(iso / i0) / math.log(i1 / i0)
-    return _LUMA[-1][1]
+    return table[-1][1]
+
+
+def luma_for(iso: float | None) -> float:
+    """Luminance noise reduction strength for an ISO."""
+    return _by_iso(_LUMA, iso, 0.0)
+
+
+def sharp_for(iso: float | None) -> float:
+    """How much local contrast a spot needs before it is sharpened, for an ISO."""
+    return _by_iso(_SHARP, iso, _SHARP[0][1])
 
 
 def profile(iso: float | None, gains: tuple[float, float] | None, exposure: float = 0.0) -> str:
@@ -261,22 +296,170 @@ def profile(iso: float | None, gains: tuple[float, float] | None, exposure: floa
     r, g, b = math.exp(lr), 1.0, math.exp(lb)
     k = 0.2126 * r + 0.7152 * g + 0.0722 * b
     return _PROFILE.format(exposure=exposure, mix="true" if gains else "false",
-                           r=1000 * r / k, g=1000 * g / k, b=1000 * b / k, luma=luma_for(iso))
+                           r=1000 * r / k, g=1000 * g / k, b=1000 * b / k, luma=luma_for(iso),
+                           sharp=sharp_for(iso))
 
 
-def develop(src: Path, iso: float | None, gains: tuple[float, float] | None,
-            exposure: float = 0.0, timeout: float = 600) -> Image.Image:
-    """Convert a RAW to an upright RGB image."""
+# --- the corners ---------------------------------------------------------------
+#
+# The camera lightens the corners of its JPEG part of the way; RawTherapee's
+# lens database would lighten them all the way (see the top of this file), so
+# its correction is off and the corners arrive as the lens drew them, darker
+# than the camera's. How far the camera went is read off the two pictures:
+# small copies of both, their brightness compared ring by ring from the middle
+# outwards, and a gain fitted to that which is 1 in the middle, flat near it
+# and only ever rises towards the corners, as a lens's does:
+#
+#     1 + b x^2 + c x^3,   x = 0 in the middle .. 1 in the corners,   b, c >= 0
+#
+# (x is the squared distance from the middle.) What is in the picture differs
+# between the two as well: a face the camera rendered darker sits in the
+# middle and has nothing to do with the lens. Such a difference does not have
+# this shape, the rings then lie far from the fitted curve, and nothing is done.
+#
+# Lighter corners make the whole picture a little lighter than RawTherapee,
+# which matched its brightness to the camera's, meant it to be. The midtones
+# are brought back down by as much, along a curve that leaves black and white
+# where they are.
+
+_CORNER_MAX = 1.6      # no lens is corrected further than this (about a stop and a third)
+_CORNER_RESID = 0.03   # how far the rings may lie from the fitted curve
+_W = (0.2126, 0.7152, 0.0722)
+
+
+def _small_luma(a, long_edge: int = 256):
+    import cv2
+    import numpy as np
+
+    h, w = a.shape[:2]
+    k = long_edge / max(h, w)
+    y = a.astype(np.float32) @ np.array(_W, dtype=np.float32)
+    y = cv2.resize(y, (max(8, round(w * k)), max(8, round(h * k))), interpolation=cv2.INTER_AREA)
+    return cv2.GaussianBlur(y, (0, 0), 3)
+
+
+def _x_of(h: int, w: int, y0: int = 0, y1: int | None = None):
+    """Squared distance from the middle of an h x w picture, 0 .. 1, for rows y0 .. y1."""
+    import numpy as np
+
+    xn = (((np.arange(w, dtype=np.float32) + 0.5 - w / 2) / (w / 2)) ** 2) / 2
+    yn = (((np.arange(y0, h if y1 is None else min(h, y1), dtype=np.float32) + 0.5 - h / 2) / (h / 2)) ** 2) / 2
+    return yn[:, None] + xn[None, :]
+
+
+def corner_fit(like, a) -> tuple[float, float, float] | None:
+    """(b, c, gamma) that bring the corners of the converted picture `a` (an RGB
+    array) to those of `like` (the camera's own JPEG, upright, as an image or
+    array): the gain 1 + b x^2 + c x^3, then the midtones through a power
+    curve. None when no believable gain is found, or none is needed."""
+    import cv2
+    import numpy as np
+    from scipy.optimize import nnls
+
+    like = np.asarray(like)
+    if like.ndim != 3 or (like.shape[0] > like.shape[1]) != (a.shape[0] > a.shape[1]):
+        return None   # not the same way up: nothing to compare
+    c = _small_luma(like) / 255.0
+    e = _small_luma(a) / float(np.iinfo(a.dtype).max)
+    if c.shape != e.shape:
+        e = cv2.resize(e, (c.shape[1], c.shape[0]), interpolation=cv2.INTER_AREA)
+    x = _x_of(*c.shape)
+    ok = (c > 0.08) & (c < 0.92) & (e > 0.08) & (e < 0.92)   # neither black nor blown
+    ratio = c / np.maximum(e, 1e-3)
+    xs, ys, ws = [], [], []
+    edges = np.linspace(0, 1, 13)
+    for lo, hi in zip(edges, edges[1:]):
+        m = ok & (x >= lo) & (x < hi)
+        if m.sum() >= 150:
+            xs.append(float(x[m].mean()))
+            ys.append(float(np.median(ratio[m])))
+            ws.append(float(m.sum()) ** 0.5)
+    if len(xs) < 9 or xs[0] > 0.1 or xs[-1] < 0.8:
+        return None   # too little of the frame to go by, or no middle, or no corners
+    xs, ys, ws = np.array(xs), np.array(ys), np.array(ws)
+    # k (1 + b x^2 + c x^3): k takes up any overall difference in brightness
+    (k, kb, kc), _ = nnls(np.stack([np.ones_like(xs), xs ** 2, xs ** 3], axis=1) * ws[:, None], ys * ws)
+    if k <= 0:
+        return None
+    gb, gc = float(kb / k), float(kc / k)
+    resid = float(np.sqrt(np.average(((1 + gb * xs ** 2 + gc * xs ** 3) - ys / k) ** 2, weights=ws ** 2)))
+    if 1 + gb + gc > _CORNER_MAX or resid > _CORNER_RESID or gb + gc < 0.02:
+        return None
+    # The power curve that gives the small copy its old average brightness back.
+    lit = np.clip(e * (1 + gb * x ** 2 + gc * x ** 3), 0.0, 1.0)
+    want, lo, hi = float(e.mean()), 1.0, 2.0
+    for _ in range(30):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if float(np.power(lit, mid).mean()) > want else (lo, mid)
+    return gb, gc, (lo + hi) / 2
+
+
+def match_corners(a, fit: tuple[float, float, float]):
+    """The converted picture with a fit from `corner_fit` applied."""
+    import numpy as np
+
+    gb, gc, gamma = fit
+    h, w = a.shape[:2]
+    top = int(np.iinfo(a.dtype).max)
+    curve = np.rint(np.power(np.arange(top + 1, dtype=np.float64) / top, gamma) * top).astype(a.dtype)
+    out = np.empty_like(a)
+    for y0 in range(0, h, 512):   # in strips, to keep memory down
+        x = _x_of(h, w, y0, y0 + 512)
+        g = (1 + gb * x * x + gc * x * x * x)[..., None]
+        lit = np.clip(np.rint(a[y0:y0 + 512].astype(np.float32) * g), 0, top).astype(a.dtype)
+        out[y0:y0 + 512] = curve[lit]
+    return out
+
+
+def develop16(src: Path, iso: float | None, gains: tuple[float, float] | None,
+              exposure: float = 0.0, like=None, timeout: float = 600):
+    """Convert a RAW to an upright RGB picture with 16 bits a colour. Returns
+    (the picture as an array, its colour profile as bytes or None).
+
+    With `like`, the camera's own JPEG of the shot (upright, any size), the
+    corners are lightened as far as the camera lightened its own."""
+    import cv2
+    import numpy as np
+
     exe = find()
     if exe is None:
         raise RuntimeError("RawTherapee is not installed")
     with tempfile.TemporaryDirectory(prefix="photofocus-raw-") as tmp:
         pp, out = Path(tmp) / "photo.pp3", Path(tmp) / "photo.tif"
         pp.write_text(profile(iso, gains, exposure), encoding="utf-8")
-        res = subprocess.run([str(exe), "-q", "-Y", "-o", str(out), "-p", str(pp), "-t", "-b8",
+        res = subprocess.run([str(exe), "-q", "-Y", "-o", str(out), "-p", str(pp), "-t", "-b16",
                               "-c", str(src)], capture_output=True, timeout=timeout)
         if not out.exists():
             tail = (res.stdout or b"")[-300:].decode("utf-8", "replace").strip()
             raise RuntimeError(f"RawTherapee could not convert it ({tail or res.returncode})")
-        with Image.open(out) as im:
-            return im.convert("RGB")
+        # Read from memory: the temporary folder's name may hold characters
+        # OpenCV cannot open a file by.
+        a = cv2.imdecode(np.fromfile(out, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+        icc = None
+        try:
+            with Image.open(out) as im:
+                icc = im.info.get("icc_profile")
+        except Exception:  # noqa: BLE001 - the pixels are what matters
+            pass
+    if a is None or a.ndim != 3 or a.shape[2] < 3:
+        raise RuntimeError("RawTherapee's picture could not be read")
+    a = np.ascontiguousarray(a[:, :, 2::-1])   # OpenCV hands back blue, green, red
+    if a.dtype != np.uint16:
+        a = a.astype(np.uint16) * 257
+    if like is not None:
+        try:
+            fit = corner_fit(like, a)
+        except Exception:  # noqa: BLE001 - never a reason to lose the conversion
+            fit = None
+        if fit is not None:
+            a = match_corners(a, fit)
+    return a, icc
+
+
+def develop(src: Path, iso: float | None, gains: tuple[float, float] | None,
+            exposure: float = 0.0, like=None, timeout: float = 600) -> Image.Image:
+    """Convert a RAW to an upright RGB image, 8 bits a colour (for previews)."""
+    from photofocus import adjust
+
+    a, _icc = develop16(src, iso, gains, exposure, like, timeout)
+    return Image.fromarray(adjust.to8(a))

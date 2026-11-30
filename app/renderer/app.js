@@ -484,6 +484,7 @@ function renderJob() {
 }
 
 async function jobEnded() {
+  if (S.job && S.job.action === 'tiff') { render(); return; }   // nothing in the folder changed
   S.stamp = Date.now();
   S.groups = S.photos = S.all = S.dest = null;
   S.editing = null;
@@ -738,17 +739,23 @@ function viewOverview(view) {
 function rawChoice(raw) {
   const options = [
     ['camera', 'RAW: camera\'s own picture', 'The full-size JPEG the camera stores inside every RAW. Fast, with the camera\'s colour and noise reduction.'],
+    ['auto', 'RAW: camera\'s picture, sensor data where needed', raw.engine
+      ? 'The camera\'s own picture, except for photos corrected a long way (half a stop of exposure or more, a large white balance ' +
+        'change, or darkened with blown highlights): those are converted by RawTherapee from the sensor data, about 6 seconds each.'
+      : raw.can_install ? 'Uses RawTherapee for the photos that need it; the app downloads it the first time you choose this.'
+      : 'Needs RawTherapee, which is not installed on this computer.'],
     ['engine', 'RAW: develop from sensor data', raw.engine
-      ? 'Converted by RawTherapee: best for big exposure or colour corrections and blown highlights. About 6 seconds a photo.'
+      ? 'Every RAW converted by RawTherapee: best for big exposure or colour corrections and blown highlights. About 6 seconds a photo.'
       : raw.can_install ? 'Converted by RawTherapee, which the app downloads the first time you choose this.'
       : 'Needs RawTherapee, which is not installed on this computer.'],
   ];
+  const needsEngine = (value) => value === 'engine' || value === 'auto';
   if (raw.source === 'develop') options.push(['develop', 'RAW: plain built-in converter', 'Basic conversion, kept for cameras with no picture inside the RAW.']);
   const current = options.find((o) => o[0] === raw.source) || options[0];
   return h('select', {
     title: current[2],
     onchange: async (e) => {
-      if (e.target.value === 'engine' && !raw.engine) { render(); installEngine(raw); return; }
+      if (needsEngine(e.target.value) && !raw.engine) { render(); installEngine(raw, e.target.value); return; }
       try {
         S.summary.raw = (await api('/api/option', { root: S.root, key: 'raw_source', value: e.target.value })).raw;
         S.photos = null;   // previews depend on the choice
@@ -758,13 +765,13 @@ function rawChoice(raw) {
       render();
     },
   }, options.map(([value, label, title]) => h('option', {
-    value, title, selected: value === raw.source, disabled: value === 'engine' && !raw.engine && !raw.can_install,
-  }, value === 'engine' && !raw.engine && raw.can_install ? `${label} (downloads RawTherapee)` : label)));
+    value, title, selected: value === raw.source, disabled: needsEngine(value) && !raw.engine && !raw.can_install,
+  }, needsEngine(value) && !raw.engine && raw.can_install ? `${label} (downloads RawTherapee)` : label)));
 }
 
 // Developing from sensor data needs RawTherapee. The app fetches it once, for
 // every folder; the job then switches this folder over to it.
-async function installEngine(raw) {
+async function installEngine(raw, source) {
   if (busy()) { toast('Wait for the current job to finish, or stop it.'); return; }
   const ok = await ask({
     title: 'Download RawTherapee?',
@@ -775,7 +782,19 @@ async function installEngine(raw) {
       h('p', { class: 'import-line' }, 'Nothing about this computer or your photos is sent. When it is ready, this folder is switched to it.')),
     ok: 'Download', wide: true,
   });
-  if (ok) startJob('engine_install');
+  if (ok) startJob('engine_install', { source: source === 'auto' ? 'auto' : 'engine' });
+}
+
+// 16-bit TIFFs of RAW photos, for an editor or a print lab: developed from the
+// sensor data with each photo's adjustments, into a folder chosen here.
+async function exportTiff(ids) {
+  if (busy()) { toast('Wait for the current job to finish, or stop it.'); return; }
+  if (!(S.summary.raw || {}).engine) {
+    toast('TIFFs are developed by RawTherapee. On the Overview, under "Write corrected copies", choose a RAW source that uses sensor data once, and the app downloads it.');
+    return;
+  }
+  const dest = await window.host.pickFolder('Choose the folder the TIFFs go to (not inside this photo folder)');
+  if (dest) startJob('tiff', { file_ids: ids, dest });
 }
 
 function organiseStep(step, s) {
@@ -985,7 +1004,12 @@ function viewPhotos(view) {
       onclick: () => { for (const p of selectable) S.allSel.add(p.file_id); render(); } }, `Tick all ${selectable.length} shown`),
     h('button', { class: 'btn small', disabled: !S.allSel.size, onclick: () => { S.allSel.clear(); render(); } }, 'Untick all'),
     h('button', { class: 'btn small danger', disabled: !S.allSel.size, onclick: () => setPicked([...S.allSel], 'move') }, 'Set aside'),
-    h('button', { class: 'btn small', disabled: !S.allSel.size, onclick: () => setPicked([...S.allSel], 'keeper') }, 'Keep'));
+    h('button', { class: 'btn small', disabled: !S.allSel.size, onclick: () => setPicked([...S.allSel], 'keeper') }, 'Keep'),
+    S.all.some((p) => p.kind === 'raw') ? h('button', {
+      class: 'btn small', disabled: !S.allSel.size || busy(),
+      title: 'Write the ticked RAW photos as 16-bit TIFFs, developed from the sensor data with their adjustments, for an editor or a print lab. About 200 MB each.',
+      onclick: () => exportTiff([...S.allSel]),
+    }, 'Export 16-bit TIFF…') : null);
 
   const large = (p) => {
     const kept = !isAside(p) && p.kind !== 'video';
@@ -1514,23 +1538,38 @@ function viewEditor(view) {
   // A RAW that RawTherapee converts: the quick picture above comes at once (from
   // the last conversion, or the camera's JPEG the first time), and once the
   // sliders rest the real conversion is asked for and takes its place.
+  // The source in force for this photo: its own if it was given one, else the
+  // folder's. With "auto" the engine tells, for the adjustment on the sliders,
+  // whether this photo is one that gets converted from its sensor data.
   const raw = S.summary.raw || {};
-  const engineOn = p.kind === 'raw' && raw.source === 'engine' && raw.engine;
-  const note = h('div', { class: 'badge engine-note', hidden: !engineOn }, 'Quick preview');
+  const mode = p.kind === 'raw' && raw.engine ? (p.source || raw.source) : 'camera';
+  const engineOn = mode === 'engine' || mode === 'auto';
+  const note = h('div', { class: 'badge engine-note', hidden: mode !== 'engine' }, 'Quick preview');
   let version = 0, developing = false, exactTimer = 0;
-  const develop = () => {
+  const develop = async () => {
     if (!engineOn || !img.isConnected) return;
     if (developing) return;   // the one running asks again when it ends, if things moved on
     developing = true;
     const mine = version;
+    const here = () => S.editing === index && img.isConnected;
+    let why = '';
+    if (mode === 'auto') {
+      let now = null;
+      try { now = await api(`/api/raw?${query({ root: S.root, id: p.file_id, adj: JSON.stringify(adj) })}`); } catch (e) { /* treated as the camera's picture */ }
+      if (!here()) { developing = false; return; }
+      if (mine !== version) { developing = false; develop(); return; }
+      if (!now || !now.engine) { developing = false; note.hidden = true; return; }
+      why = now.why ? ` (${now.why})` : '';
+    }
+    note.hidden = false;
     note.textContent = 'Developing from sensor data…';
     const url = imgUrl('fixed', p.file_id, { edge: 1400, adj: JSON.stringify(adj), engine: 1 });
     const probe = new Image();
     probe.onload = probe.onerror = (e) => {
       developing = false;
-      if (S.editing !== index || !img.isConnected) return;
+      if (!here()) return;
       if (mine !== version) { develop(); return; }
-      if (e.type === 'load') { if (badge.hidden) img.src = url; note.textContent = 'Developed from sensor data'; }
+      if (e.type === 'load') { if (badge.hidden) img.src = url; note.textContent = `Developed from sensor data${why}`; }
       else note.textContent = 'Quick preview (could not be developed)';
     };
     probe.src = url;
@@ -1544,7 +1583,7 @@ function viewEditor(view) {
     show();
     if (engineOn) {
       version += 1;
-      note.textContent = 'Quick preview';
+      note.textContent = 'Quick preview';   // hidden, with "auto", until the photo turns out to be converted
       clearTimeout(exactTimer);
       exactTimer = setTimeout(develop, 700);
     }
@@ -1635,6 +1674,29 @@ function viewEditor(view) {
   compare.addEventListener('mouseup', release);
   compare.addEventListener('mouseleave', release);
 
+  // This photo's own RAW source, when RawTherapee is there to choose.
+  const FOLDER_SOURCE = { camera: 'camera\'s picture', auto: 'sensor data if needed', engine: 'sensor data', develop: 'built-in converter' };
+  const sourceRow = p.kind === 'raw' && raw.engine ? h('div', { class: 'editor-row' }, h('select', {
+    title: 'How this RAW becomes a picture. The camera\'s own picture is quick; developing from the sensor data (RawTherapee, ' +
+      'about 6 seconds) keeps large exposure and colour corrections clean and brings back blown highlights.',
+    onchange: (e) => {
+      const source = e.target.value;
+      clearTimeout(saveTimer);
+      save([p.file_id])
+        .then(() => api('/api/source', { root: S.root, file_ids: [p.file_id], source }))
+        .then(() => { p.source = source || null; p.fixed_stale = !!p.fixed; S.stamp = Date.now(); render(); })
+        .catch((err) => toast(err.message));
+    },
+  }, [['', `RAW: as the folder (${FOLDER_SOURCE[raw.source] || raw.source})`],
+      ['camera', 'RAW: camera\'s own picture'],
+      ['engine', 'RAW: develop from sensor data'],
+  ].map(([value, label]) => h('option', { value, selected: value === (p.source || '') }, label)))) : null;
+  const tiff = p.kind === 'raw' ? h('button', {
+    class: 'btn', disabled: busy(),
+    title: 'Write this photo as a 16-bit TIFF, developed from the sensor data with these adjustments: the file for an editor or a print lab. About 200 MB.',
+    onclick: () => { clearTimeout(saveTimer); save([p.file_id]).then(() => exportTiff([p.file_id])); },
+  }, busy() && S.job.action === 'tiff' ? 'Writing TIFF…' : 'Export 16-bit TIFF…') : null;
+
   const wb = p.wb_mode ? `Camera white balance: ${p.wb_mode}` : 'Camera white balance not recorded';
   view.replaceChildren(h('div', { class: 'editor' },
     stage,
@@ -1646,12 +1708,14 @@ function viewEditor(view) {
       h('div', {}, h('b', {}, p.rel_path),
         h('div', { class: 'muted small-text' }, `${index + 1} of ${S.photos.length} · ${p.kind === 'raw' ? 'RAW' : 'photo'} · ${wb}`)),
       h('div', { class: 'editor-row' }, auto),
+      sourceRow,
       rotate,
       rows,
       h('div', { class: 'editor-row' },
         split,
         compare,
         h('button', { class: 'btn', onclick: () => { rows.forEach((r) => r._reset()); adj.turn = 0; turnSync(); changed(); } }, 'Reset')),
+      tiff ? h('div', { class: 'editor-row' }, tiff) : null,
       sceneMates.length > 1 ? h('button', {
         class: 'btn', title: 'Photos taken within 90 seconds of each other are one scene',
         onclick: () => {

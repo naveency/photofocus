@@ -55,6 +55,7 @@ _JPEG_MAX_LOG = math.log(1.8)   # largest per-channel gain applied to a JPEG
 _RAW_MAX_LOG = math.log(3.0)    # largest departure from the baseline for a RAW
 _NEGLIGIBLE = 0.02        # log-gain below which a JPEG is copied unchanged
 _JPEG_QUALITY = 93
+_TIFF_COMPRESSION = 8     # "deflate": lossless, and read by every editor
 
 
 # --- colour maths -----------------------------------------------------------
@@ -131,9 +132,10 @@ def _candidates(conn) -> list[dict]:
         "SELECT file_id FROM group_members WHERE role='move'")}
     rows = conn.execute(
         "SELECT f.id, f.rel_path, f.kind, f.ext, m.capture_time, m.camera, "
-        "       s.wb_mode, s.color_temp, s.exposure_comp, s.orientation, s.iso "
+        "       s.wb_mode, s.color_temp, s.exposure_comp, s.orientation, s.iso, l.bright_frac "
         "FROM files f LEFT JOIN meta m ON m.file_id=f.id "
-        "LEFT JOIN settings s ON s.file_id=f.id WHERE f.kind IN ('image','raw')"
+        "LEFT JOIN settings s ON s.file_id=f.id LEFT JOIN looks l ON l.file_id=f.id "
+        "WHERE f.kind IN ('image','raw')"
     ).fetchall()
     shots: dict = {}
     for r in rows:
@@ -150,20 +152,83 @@ def _candidates(conn) -> list[dict]:
 # Where a RAW's pixels come from: "camera" uses the full-size JPEG the camera
 # stores inside every RAW (its own colour, noise reduction and lens correction),
 # "engine" converts the sensor data with RawTherapee (see rawengine; falls back
-# to "camera" when it is not installed), "develop" converts it with the built-in
-# plain converter. With "camera", a RAW with no full-size JPEG inside is developed.
+# to "camera" when it is not installed), "auto" uses the camera's JPEG unless
+# the photo is being corrected so far that the sensor data is worth the wait
+# (see _worth_engine), "develop" converts it with the built-in plain converter.
+# With "camera" and "auto", a RAW with no full-size JPEG inside is developed.
+# One photo can be given a source of its own (the `sources` table).
 RAW_SOURCE = os.environ.get("PHOTOFOCUS_RAW_SOURCE", "camera")
 _EMBED_TAGS = ("JpgFromRaw", "PreviewImage")
 _EMBED_MIN_BYTES = 1_000_000   # smaller than this is a screen preview, not full size
 _EMBEDDED: dict = {}           # (path, mtime) -> tag holding the full-size JPEG, or None
 
 
-RAW_SOURCES = ("camera", "engine", "develop")
+RAW_SOURCES = ("camera", "auto", "engine", "develop")
+OWN_SOURCES = ("camera", "engine")   # what a single photo can be set to
+
+# With "auto", the corrections from which a RAW is converted from its sensor
+# data. A JPEG has 256 levels and its highlights are already cut off: half a
+# stop of exposure or a fifth of white balance is where stretching it starts
+# to show, and darkening brings back nothing that was clipped.
+_ENGINE_EV = 0.5              # stops of exposure, either way
+_ENGINE_WB = math.log(1.2)    # red or blue changed by a fifth
+_ENGINE_DARKEN = 0.25         # stops of darkening, when highlights are blown ...
+_ENGINE_BLOWN = 0.01          # ... in at least this share of the picture
 
 
 # How a copy converted by RawTherapee is marked in `fixes.adj`: a copy made with
 # an earlier profile (see rawengine.PROFILE) counts as out of date.
 _ENGINE_TAG = "engine" if rawengine.PROFILE == 1 else f"engine{rawengine.PROFILE}"
+
+
+def own_sources(conn) -> dict[int, str]:
+    """The photos given a RAW source of their own, whatever the folder's is."""
+    return {r["file_id"]: r["source"] for r in conn.execute("SELECT file_id, source FROM sources")
+            if r["source"] in OWN_SOURCES}
+
+
+def set_source(conn, file_ids: list[int], source: str | None) -> None:
+    """Give photos a RAW source of their own, or (None) the folder's again."""
+    if source is not None and source not in OWN_SOURCES:
+        raise ValueError("unknown RAW source")
+    for fid in file_ids:
+        if source is None:
+            conn.execute("DELETE FROM sources WHERE file_id=?", (fid,))
+        else:
+            conn.execute("INSERT OR REPLACE INTO sources (file_id, source) VALUES (?,?)", (fid, source))
+    conn.commit()
+
+
+def _mode(it: dict, source: str, own: dict[int, str], engine_ok: bool) -> str:
+    """The source in force for one RAW: its own if it has one, else the folder's;
+    the camera's JPEG where RawTherapee is asked for but is not installed."""
+    mode = own.get(it["id"], source)
+    return "camera" if mode in ("auto", "engine") and not engine_ok else mode
+
+
+def worth_engine(it: dict, adj: dict) -> str | None:
+    """Why this RAW is worth converting from its sensor data, or None when the
+    camera's JPEG will do. Judged from the hand adjustment and the automatic
+    white balance: the one just worked out, or (`was`) the one its copy was
+    written with."""
+    ev = adj["exposure"]
+    if abs(ev) >= _ENGINE_EV:
+        return f"exposure changed by {ev:+.2g} stops"
+    if ev <= -_ENGINE_DARKEN and (it.get("bright_frac") or 0.0) >= _ENGINE_BLOWN:
+        return "darkened, with blown highlights to bring back"
+    final = it["final"] if "final" in it else it.get("was")
+    wb = adjust.wb_offset(adj)
+    if final is not None:
+        wb = (adj["amount"] * final[0] + wb[0], adj["amount"] * final[1] + wb[1])
+    if max(abs(wb[0]), abs(wb[1])) >= _ENGINE_WB:
+        return "large white balance correction"
+    return None
+
+
+def uses_engine(it: dict, adj: dict) -> bool:
+    """Whether RawTherapee converts this shot, with this adjustment."""
+    mode = it.get("mode")
+    return mode == "engine" or (mode == "auto" and worth_engine(it, adj) is not None)
 
 
 def chosen_source(conn, explicit: str | None = None) -> str:
@@ -223,41 +288,52 @@ def pending(conn, root: Path | None = None) -> int:
     """How many copies in _fixed are missing or out of date: kept photos not
     written yet, photos adjusted or given another RAW source since they were
     written, and copies of photos that have been set aside since."""
-    source = chosen_source(conn)
-    want_engine = source == "engine" and rawengine.find() is not None
+    source, own, engine_ok = chosen_source(conn), own_sources(conn), rawengine.find() is not None
     adjs = adjust.load(conn)
-    written = {r["file_id"]: r["adj"] or "" for r in conn.execute("SELECT file_id, adj FROM fixes")}
+    written = {r["file_id"]: r for r in conn.execute("SELECT file_id, adj, gain_r, gain_b FROM fixes")}
     kept, n = set(), 0
     for it in _candidates(conn):
         kept.add(it["id"])
-        sig = written.get(it["id"])
-        if sig is None:
+        row = written.get(it["id"])
+        if row is None:
             n += 1
             continue
-        base, _, how = sig.partition("|")
-        if base != adjust.sig(adjs.get(it["id"], adjust.DEFAULT)):
+        base, _, how = (row["adj"] or "").partition("|")
+        adj = adjs.get(it["id"], adjust.DEFAULT)
+        if base != adjust.sig(adj):
             n += 1
-        elif it["kind"] == "raw" and (how.startswith("engine") != want_engine
-                                      or (want_engine and how != _ENGINE_TAG)
-                                      or (source == "develop" and how != "")):
-            n += 1
+        elif it["kind"] == "raw":
+            it["mode"], it["was"] = _mode(it, source, own, engine_ok), _was(row)
+            want_engine = uses_engine(it, adj)
+            if (how.startswith("engine") != want_engine or (want_engine and how != _ENGINE_TAG)
+                    or (it["mode"] == "develop" and how != "")):
+                n += 1
     n += sum(1 for fid in written if fid not in kept)
     return n + (len(_orphans(conn, root)) + len(_stale_videos(conn, root)) if root is not None else 0)
 
 
-def _mark_sources(root: Path, items: list[dict], source: str | None = None) -> list[dict]:
-    """Decide for each RAW whether it is developed (`develop`) or taken from the
-    JPEG inside it (`embedded` names the tag)."""
-    source = source or RAW_SOURCE
-    raws = [it for it in items if it["kind"] == "raw"]
-    if source == "engine" and rawengine.find() is not None:
-        for it in raws:   # judged from the camera's preview, converted by RawTherapee
-            it["engine"], it["develop"] = True, False
-        return items
-    if source == "develop":
-        for it in raws:
-            it["develop"] = True
-        return items
+def _was(row) -> tuple[float, float] | None:
+    """The automatic white balance a copy was written with, from its record."""
+    if row is None or not row["gain_r"] or not row["gain_b"]:
+        return None
+    return (math.log(row["gain_r"]), math.log(row["gain_b"]))
+
+
+def _mark_sources(root: Path, items: list[dict], source: str | None = None,
+                  own: dict[int, str] | None = None) -> list[dict]:
+    """Decide for each RAW how it becomes a picture: `mode` is the source in
+    force for it, `develop` says the built-in converter is used, `embedded`
+    names the tag of the camera's JPEG inside it. Whether RawTherapee converts
+    it is `uses_engine`, which with "auto" depends on the adjustment."""
+    source, engine_ok = source or RAW_SOURCE, rawengine.find() is not None
+    raws = []
+    for it in items:
+        if it["kind"] != "raw":
+            continue
+        it["mode"] = _mode(it, source, own or {}, engine_ok)
+        it["develop"] = it["mode"] == "develop"
+        if it["mode"] in ("camera", "auto"):   # "engine" is judged from the camera's preview
+            raws.append(it)
     keys = {}
     for it in raws:
         p = (root / it["rel_path"]).resolve()
@@ -287,13 +363,15 @@ def _mark_sources(root: Path, items: list[dict], source: str | None = None) -> l
     for it in raws:
         it["embedded"] = _EMBEDDED.get(keys[it["id"]])
         it["develop"] = it["embedded"] is None
+        if it["develop"]:
+            it["mode"] = "develop"   # no camera's JPEG to use, or to compare with
     return items
 
 
 def _sig(it: dict, adj: dict) -> str:
     """What a written copy depends on besides the photo itself. A copy made one
     way is redone when the RAW source setting changes."""
-    how = "|" + _ENGINE_TAG if it.get("engine") else (
+    how = "|" + _ENGINE_TAG if uses_engine(it, adj) else (
         "|camera" if it["kind"] == "raw" and not it.get("develop") else "")
     return adjust.sig(adj) + how
 
@@ -530,20 +608,118 @@ def _camera_jpeg(src: Path, dest: Path, it: dict, gains: tuple[float, float] | N
     runtime.exiftool([*tags, str(dest)], timeout=120)
 
 
-def _engine_jpeg(src: Path, dest: Path, it: dict, gains: tuple[float, float] | None,
-                 adj: dict) -> None:
-    """Write a RAW's shot converted by RawTherapee. White balance and exposure
-    go into the conversion, where the sensor data has room for them; contrast
-    and saturation are applied to the result."""
-    im = rawengine.develop(src, it.get("iso"), gains, adj["exposure"])
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    adjust.apply_tone(im, adj | {"exposure": 0.0}).save(dest, "JPEG", quality=_JPEG_QUALITY,
-                                                       subsampling=0)
+def _like(root: Path, it: dict) -> Image.Image | None:
+    """A small upright copy of the camera's own JPEG of a RAW: what RawTherapee's
+    conversion is compared with to see how far the camera lightened the corners."""
+    return imaging.load_upright(root, it["id"], it["rel_path"], "raw", it.get("orientation"), 512)
+
+
+def _engine_picture(root: Path, it: dict, gains: tuple[float, float] | None, adj: dict):
+    """A RAW's shot converted by RawTherapee and finished, 16 bits a colour:
+    (the picture as an array, its colour profile). White balance and exposure
+    go into the conversion, where the sensor data has room for them; turning,
+    leveling, contrast and saturation are applied to the result while it still
+    has all its levels."""
+    a, icc = rawengine.develop16(root / it["rel_path"], it.get("iso"), gains, adj["exposure"],
+                                 like=_like(root, it))
+    return adjust.apply_tone16(a, adj | {"exposure": 0.0}), icc
+
+
+def _copy_tags(src: Path, dest: Path, extra: list[str] | None = None) -> None:
+    """Carry date, camera and lens details over to a written picture, whose
+    pixels are already upright."""
     runtime.exiftool(
         ["-q", "-q", "-overwrite_original", "-TagsFromFile", str(src),
-         "-EXIF:all", "-GPS:all", "--Orientation", "-Orientation#=1", str(dest)],
+         "-EXIF:all", "-GPS:all", "--Orientation", "-Orientation#=1", *(extra or []), str(dest)],
         timeout=120,
     )
+
+
+def _engine_jpeg(root: Path, dest: Path, it: dict, gains: tuple[float, float] | None,
+                 adj: dict) -> None:
+    """Write a RAW's shot converted by RawTherapee as a JPEG: cut to 8 bits
+    once, at the very end."""
+    a, _icc = _engine_picture(root, it, gains, adj)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(adjust.to8(a)).save(dest, "JPEG", quality=_JPEG_QUALITY, subsampling=0)
+    _copy_tags(root / it["rel_path"], dest)
+
+
+def export_tiff(conn, root: Path, file_ids: list[int], dest: Path, strength: float = AWB_STRENGTH,
+                progress=None, check=None) -> dict:
+    """Write the given kept RAW photos into `dest` as TIFFs with 16 bits a
+    colour, converted from the sensor data by RawTherapee with each photo's
+    adjustments: the file to hand to an editor or a print lab, with nothing
+    rounded away and nothing compressed away. A TIFF of the same name already
+    there is replaced. Nothing is recorded in the folder and `_fixed` is not
+    touched.
+
+    Returns {"written", "replaced", "skipped" (not kept RAW photos), "failed":
+    [(name, why)], "bytes"}."""
+    import cv2
+
+    if rawengine.find() is None:
+        raise RuntimeError("RawTherapee is not installed")
+    ids = set(file_ids)
+    scenes = _scenes(_mark_sources(root, _candidates(conn), chosen_source(conn), own_sources(conn)))
+    wanted = [(it, scene) for scene in scenes for it in scene if it["id"] in ids and it["kind"] == "raw"]
+    adjs = adjust.load(conn)
+    stats = {"written": 0, "replaced": 0, "skipped": len(ids) - len(wanted), "failed": [], "bytes": 0}
+    used: set[str] = set()
+    dest.mkdir(parents=True, exist_ok=True)
+    for n, (it, scene) in enumerate(wanted, 1):
+        if check:
+            check()
+        src = root / it["rel_path"]
+        stem = PurePosixPath(it["rel_path"]).stem
+        name = f"{stem}.tif" if stem.lower() not in used else f"{stem}_{it['id']}.tif"
+        used.add(stem.lower())
+        try:
+            if it.get("develop"):
+                raise RuntimeError("this RAW has no camera's JPEG inside to judge its colour from")
+            _ensure_estimates(root, scene, strength)
+            adj = adjs.get(it["id"], adjust.DEFAULT)
+            a, icc = _engine_picture(root, it, _gains_for(it, adj), adj)
+            ok, data = cv2.imencode(".tif", a[:, :, ::-1], [cv2.IMWRITE_TIFF_COMPRESSION, _TIFF_COMPRESSION])
+            if not ok:
+                raise RuntimeError("the TIFF could not be made")
+            out, part = dest / name, dest / (name + ".part")
+            was_there = out.exists()
+            try:
+                data.tofile(part)
+                extra = []
+                if icc:
+                    (dest / (name + ".icc")).write_bytes(icc)
+                    extra = [f"-ICC_Profile<={dest / (name + '.icc')}"]
+                _copy_tags(src, part, extra)
+                os.replace(part, out)
+            finally:
+                part.unlink(missing_ok=True)
+                (dest / (name + ".icc")).unlink(missing_ok=True)
+            stats["replaced" if was_there else "written"] += 1
+            stats["bytes"] += out.stat().st_size
+        except Exception as e:  # noqa: BLE001
+            stats["failed"].append((PurePosixPath(it["rel_path"]).name, str(e)))
+        if progress:
+            progress(n, len(wanted))
+    return stats
+
+
+def raw_now(conn, root: Path, file_id: int, adj: dict | None = None,
+            strength: float = AWB_STRENGTH) -> dict | None:
+    """How a kept RAW becomes a picture right now, with the given hand
+    adjustment (the stored one when None): {"mode": the source in force,
+    "own": the photo's own choice or None, "engine": whether RawTherapee
+    converts it, "why": the reason when that was decided automatically}."""
+    found = scene_item(conn, root, file_id, strength)
+    if found is None or found[0]["kind"] != "raw":
+        return None
+    it = found[0]
+    if adj is None:
+        adj = adjust.load(conn).get(file_id, adjust.DEFAULT)
+    return {"mode": it.get("mode"), "own": own_sources(conn).get(file_id),
+            "engine": uses_engine(it, adj),
+            "why": worth_engine(it, adj) if it.get("mode") == "auto" else None}
 
 
 # --- driver ------------------------------------------------------------------
@@ -691,7 +867,8 @@ def preview(conn, root: Path, file_ids: set[int], strength: float = AWB_STRENGTH
         "SELECT file_id, out_path, gain_r, gain_b, note, adj FROM fixes")}
     adjs = adjust.load(conn)
     wanted = [(it, scene)
-              for scene in _scenes(_mark_sources(root, _candidates(conn), chosen_source(conn)))
+              for scene in _scenes(_mark_sources(root, _candidates(conn), chosen_source(conn),
+                                                 own_sources(conn)))
               for it in scene if it["id"] in file_ids]
     out: dict[int, dict] = {}
     for n, (it, scene) in enumerate(wanted, 1):
@@ -765,13 +942,13 @@ def scene_item(conn, root: Path, file_id: int, strength: float = AWB_STRENGTH):
     file is not a kept photo."""
     key = (str(root), strength)
     with _SCENES_LOCK:
-        source = chosen_source(conn)
-        stamp = (*_stamp(conn), source)
+        source, own = chosen_source(conn), own_sources(conn)
+        stamp = (*_stamp(conn), source, tuple(sorted(own.items())), rawengine.find() is not None)
         held = _SCENES.get(key)
         if held is None or held["stamp"] != stamp:
             held = {"stamp": stamp, "scene_of": {
                 it["id"]: scene
-                for scene in _scenes(_mark_sources(root, _candidates(conn), source))
+                for scene in _scenes(_mark_sources(root, _candidates(conn), source, own))
                 for it in scene}}
             _SCENES[key] = held
         scene = held["scene_of"].get(file_id)
@@ -842,7 +1019,8 @@ def _engine_preview(root: Path, it: dict, adj: dict, develop: bool) -> Image.Ima
             if held is not None and held[1] == wanted:
                 return held[0]
             im = rawengine.develop(root / it["rel_path"], it.get("iso"),
-                                   tuple(wanted[0]) if wanted[0] else None, wanted[1])
+                                   tuple(wanted[0]) if wanted[0] else None, wanted[1],
+                                   like=_like(root, it))
             im.thumbnail((PREVIEW_EDGE, PREVIEW_EDGE))
             d = root / DB_DIRNAME / "cache" / "engine"
             d.mkdir(parents=True, exist_ok=True)
@@ -877,7 +1055,7 @@ def render(conn, root: Path, file_id: int, adj: dict | None = None, edge: int = 
     info = {"note": it.get("note") or "", "auto": final is not None,
             "gain_r": math.exp(final[0]) if final else None,
             "gain_b": math.exp(final[1]) if final else None}
-    if it.get("engine"):
+    if uses_engine(it, adj):
         im = _engine_preview(root, it, adj, develop)
         if im is not None:
             im.thumbnail((edge, edge))
@@ -900,16 +1078,17 @@ def render(conn, root: Path, file_id: int, adj: dict | None = None, edge: int = 
 def run(conn, root: Path, strength: float = AWB_STRENGTH, force: bool = False,
         progress=None, raw_source: str | None = None) -> dict:
     source = chosen_source(conn, raw_source)
-    items = _mark_sources(root, _candidates(conn), source)
+    items = _mark_sources(root, _candidates(conn), source, own_sources(conn))
     videos, clips = _kept_videos(conn, root)
-    if source == "engine" and rawengine.find() is None:
+    if source in ("engine", "auto") and rawengine.find() is None:
         print("  RawTherapee is not installed: using the camera's JPEG inside each RAW")
     stats = {"shots": len(items), "developed": 0, "camera": 0, "engine": 0, "corrected": 0,
              "copied": 0,
              "skipped": 0, "failed": 0, "videos": len(videos), "videos_copied": 0,
              "videos_skipped": 0, "live_clips": len(clips), "live_removed": 0}
-    done = {r["file_id"]: r["out_path"] for r in conn.execute("SELECT file_id, out_path FROM fixes")}
-    done_adj = {r["file_id"]: r["adj"] or "" for r in conn.execute("SELECT file_id, adj FROM fixes")}
+    rows = {r["file_id"]: r for r in conn.execute("SELECT file_id, out_path, adj, gain_r, gain_b FROM fixes")}
+    done = {fid: r["out_path"] for fid, r in rows.items()}
+    done_adj = {fid: r["adj"] or "" for fid, r in rows.items()}
     adjs = adjust.load(conn)
     total = len(items) * 2 + len(videos)
     step = 0
@@ -920,6 +1099,9 @@ def run(conn, root: Path, strength: float = AWB_STRENGTH, force: bool = False,
         src = root / it["rel_path"]
         out = done.get(it["id"])
         it["adj"] = adjs.get(it["id"], adjust.DEFAULT)
+        # With "auto", whether a copy is still made the right way is judged from
+        # the white balance it was written with.
+        it["was"] = _was(rows.get(it["id"]))
         # Done already, and not adjusted by hand since.
         if (not force and out and (root / out).exists()
                 and done_adj.get(it["id"], "") == _sig(it, it["adj"])):
@@ -963,9 +1145,10 @@ def run(conn, root: Path, strength: float = AWB_STRENGTH, force: bool = False,
                     gains = _gains_for(it, adj)
                     changed = gains is not None or not adjust.tone_neutral(adj)
                     rel = _dest_rel(it["rel_path"], keep_ext=False, changed=changed)
-                    if it.get("engine"):
-                        _engine_jpeg(src, root / rel, it, gains, adj)
-                        note = ("converted by RawTherapee; "
+                    if uses_engine(it, adj):
+                        _engine_jpeg(root, root / rel, it, gains, adj)
+                        why = worth_engine(it, adj) if it.get("mode") == "auto" else None
+                        note = (f"converted by RawTherapee{f' ({why})' if why else ''}; "
                                 + (note + by_hand if changed else "colour left as shot"))
                         stats["engine"] += 1
                     else:

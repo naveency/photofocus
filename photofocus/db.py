@@ -139,6 +139,13 @@ CREATE TABLE IF NOT EXISTS adjust (
     params  TEXT NOT NULL              -- JSON
 );
 
+-- How one RAW is turned into a picture, where that was chosen for the photo
+-- itself and differs from the folder's choice (fix.py).
+CREATE TABLE IF NOT EXISTS sources (
+    file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    source  TEXT NOT NULL              -- camera | engine
+);
+
 -- Choices made in the app for this folder (e.g. how its RAW files are
 -- converted). Kept here, with the folder, and nowhere else.
 CREATE TABLE IF NOT EXISTS options (

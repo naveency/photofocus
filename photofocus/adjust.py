@@ -101,11 +101,13 @@ def save(conn, file_ids: list[int], raw: dict | None, keep_angle: bool = False) 
     return adj
 
 
-def _tone_lut(adj: dict) -> list[int] | None:
+def _tone_curve(adj: dict, levels: int) -> np.ndarray | None:
+    """Exposure and contrast as a curve from `levels` evenly spaced inputs
+    (0 .. 1) to outputs 0 .. 1, or None when neither is set."""
     ev, c = adj["exposure"], adj["contrast"]
     if abs(ev) < 1e-6 and abs(c) < 1e-6:
         return None
-    x = np.arange(256, dtype=np.float64) / 255.0
+    x = np.arange(levels, dtype=np.float64) / (levels - 1)
     if abs(ev) >= 1e-6:
         lin = np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
         g = 2.0 ** ev
@@ -118,7 +120,12 @@ def _tone_lut(adj: dict) -> list[int] | None:
         x = x + c * (s - x)
     elif c < 0:
         x = 0.5 + (x - 0.5) * (1 + 0.7 * c)
-    return np.round(np.clip(x, 0, 1) * 255.0).astype(np.uint8).tolist()
+    return np.clip(x, 0, 1)
+
+
+def _tone_lut(adj: dict) -> list[int] | None:
+    curve = _tone_curve(adj, 256)
+    return None if curve is None else np.round(curve * 255.0).astype(np.uint8).tolist()
 
 
 _TURNS = {1: Image.Transpose.ROTATE_270, 2: Image.Transpose.ROTATE_180, 3: Image.Transpose.ROTATE_90}
@@ -145,3 +152,47 @@ def apply_tone(im: Image.Image, adj: dict | None) -> Image.Image:
     if abs(adj["saturation"]) >= 1e-6:
         im = ImageEnhance.Color(im).enhance(1.0 + adj["saturation"])
     return im
+
+
+# --- the same, at 16 bits a colour ---------------------------------------------
+#
+# A RAW converted from its sensor data arrives with 65,536 levels a colour. The
+# adjustments below are made on those, and the picture is cut to the 256 of a
+# JPEG once, at the end (to8): cutting first and adjusting afterwards leaves
+# steps in skies and plain walls when contrast is raised.
+
+_TO8 = np.round(np.arange(65536, dtype=np.float64) / 257.0).astype(np.uint8)
+_ROWS = 512   # rows worked on at a time, to keep memory down on 45-megapixel pictures
+
+
+def to8(a: np.ndarray) -> np.ndarray:
+    """A 16-bit picture rounded to 8 bits."""
+    return _TO8[a] if a.dtype == np.uint16 else a
+
+
+def apply_tone16(a: np.ndarray, adj: dict | None) -> np.ndarray:
+    """`apply_tone` for an upright RGB picture held as a 16-bit array: turning,
+    leveling, exposure, contrast and saturation, in that order."""
+    if not adj or tone_neutral(adj):
+        return a
+    k = int(round(adj.get("turn", 0.0))) % 4
+    if k:
+        a = np.ascontiguousarray(np.rot90(a, k=-k))   # clockwise
+    if abs(adj.get("angle", 0.0)) >= 1e-6:
+        from photofocus import level
+
+        a = level.straighten16(a, adj["angle"])
+    curve = _tone_curve(adj, 65536)
+    if curve is not None:
+        a = np.round(curve * 65535.0).astype(np.uint16)[a]
+    if abs(adj["saturation"]) >= 1e-6:
+        # As Pillow's colour control does it: away from (or towards) the grey of each pixel.
+        f = np.float32(1.0 + adj["saturation"])
+        grey = np.array([0.299, 0.587, 0.114], dtype=np.float32)
+        out = np.empty_like(a)
+        for y in range(0, a.shape[0], _ROWS):
+            part = a[y:y + _ROWS].astype(np.float32)
+            g = (part @ grey)[..., None]
+            out[y:y + _ROWS] = np.clip(np.rint(g + f * (part - g)), 0, 65535).astype(np.uint16)
+        a = out
+    return a

@@ -350,7 +350,42 @@ def _raw_choice(conn) -> dict:
     st = rawengine.state()
     source = fix.chosen_source(conn)
     # Chosen but no longer there (removed since): the camera's JPEG is what is used.
-    return {"source": "camera" if source == "engine" and not st["engine"] else source, **st}
+    return {"source": "camera" if source in ("engine", "auto") and not st["engine"] else source, **st}
+
+
+def api_source(q, body):
+    """Give photos a RAW source of their own ("camera" or "engine"), or the
+    folder's again (anything else)."""
+    from photofocus import fix
+
+    root = _root(body.get("root"))
+    ids = [int(i) for i in body.get("file_ids") or []]
+    source = str(body.get("source") or "")
+    conn = _connect(root)
+    try:
+        fix.set_source(conn, ids, source if source in fix.OWN_SOURCES else None)
+        fix.forget(root)
+        return {"source": source if source in fix.OWN_SOURCES else None}
+    finally:
+        conn.close()
+
+
+def api_raw(q, body):
+    """How one kept RAW becomes a picture right now, with the adjustment being
+    tried in the editor: from the camera's JPEG or from the sensor data, and why."""
+    from photofocus import adjust, fix
+
+    root = _root(q.get("root"))
+    conn = _connect(root)
+    try:
+        adj = adjust.normalise(json.loads(q["adj"])) if q.get("adj") else None
+        with _render_slots:
+            found = fix.raw_now(conn, root, int(q.get("id") or 0), adj)
+    finally:
+        conn.close()
+    if found is None:
+        raise ApiError(404, "not a kept RAW photo")
+    return found
 
 
 def api_engine_remove(q, body):
@@ -480,6 +515,7 @@ def api_photos(q, body):
     try:
         adjs = adjust.load(conn)
         by_auto = auto.applied(conn)
+        own = fix.own_sources(conn)
         fixed = {r["file_id"]: r for r in conn.execute(
             "SELECT file_id, out_path, note, adj FROM fixes")}
         out = []
@@ -496,6 +532,7 @@ def api_photos(q, body):
                     "capture_time": it["capture_time"], "camera": it["camera"],
                     "wb_mode": it["wb_mode"], "scene": n, "adj": adj,
                     "auto": it["id"] in by_auto,   # still exactly what auto adjust set
+                    "source": own.get(it["id"]),   # a RAW source of its own, or null for the folder's
                     "fixed": row["out_path"] if row is not None else None,
                     "fixed_note": row["note"] if row is not None else None,
                     "fixed_stale": stale,
@@ -678,10 +715,10 @@ def api_job_cancel(q, body):
     return job.view()
 
 
-GET = {"/api/level": api_level, "/api/auto": api_auto, "/api/destinations": api_destinations, "/api/aside": api_aside, "/api/info": api_info, "/api/all": api_all, "/api/import/plan": api_import_plan, "/api/status": api_status, "/api/library": api_library, "/api/summary": api_summary,
+GET = {"/api/raw": api_raw, "/api/level": api_level, "/api/auto": api_auto, "/api/destinations": api_destinations, "/api/aside": api_aside, "/api/info": api_info, "/api/all": api_all, "/api/import/plan": api_import_plan, "/api/status": api_status, "/api/library": api_library, "/api/summary": api_summary,
        "/api/groups": api_groups, "/api/photos": api_photos, "/api/job": api_job,
        "/api/organise/plan": api_organise_plan, "/api/across": api_across}
-POST = {"/api/destinations/save": api_destination_save, "/api/destinations/remove": api_destination_remove,
+POST = {"/api/source": api_source, "/api/destinations/save": api_destination_save, "/api/destinations/remove": api_destination_remove,
         "/api/destinations/test": api_destination_test, "/api/destinations/connect": api_destination_connect,
         "/api/library/add": api_library_add, "/api/library/remove": api_library_remove,
         "/api/role": api_role, "/api/adjust": api_adjust, "/api/job": api_job_start,

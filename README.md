@@ -233,14 +233,28 @@ Always look at the report before `apply`.
   downloads it (about 116 MB, checked against a known SHA-256) the first time
   "develop from sensor data" is chosen. White balance and exposure are applied to the sensor data,
   so large corrections stay clean; clipped highlights are reconstructed; lens
-  distortion is corrected (darker corners are left as the lens drew them, since
-  RawTherapee brightens them far more than the camera does); the tone curve is
-  matched to the camera's rendering; and noise reduction is set from the ISO. It takes about
-  6 seconds a photo. The editor in the app shows the real conversion: a
+  distortion is corrected; the corners are lightened as far as the camera
+  lightened its own (RawTherapee's own correction goes much further); the tone curve is
+  matched to the camera's rendering; noise reduction is set from the ISO; and
+  edges are sharpened to about the camera's sharpness. The picture is kept at
+  16 bits a colour through contrast, saturation and leveling, and cut to the 8
+  bits of a JPEG once, at the end. It takes about
+  7 seconds a photo. The editor in the app shows the real conversion: a
   quick picture at once, replaced by the developed one a few seconds after the
   sliders rest. The small pictures on the Edit page use the last conversion
   of a photo if there is one, and the camera's JPEG otherwise.
   Without RawTherapee this falls back to the camera's JPEG.
+- With `fix --raw auto` (in the app: "RAW: camera's picture, sensor data where
+  needed") the camera's JPEG is used, except for photos corrected a long way:
+  half a stop of exposure or more, red or blue changed by a fifth or more, or a
+  photo darkened by a quarter stop that has blown highlights. Those are
+  converted by RawTherapee. A single photo can also be given a source of its
+  own in the editor, whatever the folder's is.
+- **16-bit TIFF.** A kept RAW can be exported as a TIFF with 16 bits a colour
+  ("Export 16-bit TIFF…" in the editor, or for the ticked photos on All
+  photos): converted by RawTherapee with the photo's adjustments, into a folder
+  you choose outside the photo folder. It is the file for an editor or a print
+  lab, 120 to 160 MB a photo; `_fixed` is not touched.
 - With `fix --raw develop` (or `PHOTOFOCUS_RAW_SOURCE=develop`) a RAW is
   converted from the sensor data instead, so a wrong camera setting costs
   nothing: an auto white balance is refined, a preset or manual temperature is
@@ -299,7 +313,7 @@ Environment variables, all optional:
 | Variable | Effect |
 |---|---|
 | `PHOTOFOCUS_RAW_JPEG_POLICY` | What happens to RAW+JPEG pairs: `keep_both` (default), `keep_raw`, `keep_jpeg`. |
-| `PHOTOFOCUS_RAW_SOURCE` | Where a RAW's picture comes from: `camera` (default, the full-size JPEG inside the RAW), `engine` (convert with RawTherapee) or `develop` (the plain built-in converter). |
+| `PHOTOFOCUS_RAW_SOURCE` | Where a RAW's picture comes from: `camera` (default, the full-size JPEG inside the RAW), `auto` (that JPEG, RawTherapee for photos corrected a long way), `engine` (convert with RawTherapee) or `develop` (the plain built-in converter). |
 | `PHOTOFOCUS_RAWTHERAPEE` | Full path of `rawtherapee-cli`, when it is not found by itself. |
 | `PHOTOFOCUS_TOOLS` | Extra folders to search for exiftool and ffmpeg. |
 | `PHOTOFOCUS_MODELS` | Folder holding the face and pose models, instead of `~/.cache/photofocus-models`. |

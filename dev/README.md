@@ -1,0 +1,30 @@
+# Development scripts
+
+Checks used while building photofocus. They are not part of the app or the
+installer, and they are not a test suite yet (PLAN.md, item C). All of them work
+on **copies** of photos in a scratch folder you name: never point them at the
+real test folders, since several delete `.photofocus` or write next to the photos.
+
+Run them from the repository root with the project's Python, with the tools
+folder named so exiftool and RawTherapee are found:
+
+```
+$env:PHOTOFOCUS_TOOLS = "$env:LOCALAPPDATA\photofocus\tools"
+.\.venv\Scripts\python.exe dev\<script>.py <arguments>
+```
+
+`<scratch>` below is any empty working folder. Scripts that say `raw16` expect
+`<scratch>\raw16` to hold copies of the 16 representative CR3 files (listed in
+CLAUDE.md).
+
+| Script | What it does |
+|---|---|
+| `scan_bench.py <folder>` | Deletes the folder's index, scans it, prints seconds per stage. `--keep` keeps the index (times a rescan). |
+| `compare_index.py <a.db> <b.db>` | Compares two indexes of the same folder table by table (hashes, faces, figures, groups). Used to show a change leaves scan results alone: scan, copy `index.db` aside, change the code, scan again, compare. |
+| `scan_cancel.py <folder>` | Stops a scan in each slow stage, then scans to the end. Shows how long stopping takes and that no worker thread is left. |
+| `engine_e2e.py <scratch>` | The RawTherapee route on four photos from `raw16`: automatic and per-photo source, copies redone when a photo crosses a threshold, 16-bit TIFF export, the refusal to export into the photo folder. |
+| `engine_measure.py <scratch>` | Converts all of `raw16` as the app does and prints, against the camera's own JPEG: whole-frame brightness, centre and corner, noise in flat areas, edge sharpness, the corner gain fitted, seconds. |
+| `banding.py <scratch>` | Counts unused levels after a strong contrast change, adjusting at 8 bits against 16. |
+| `app_steps.py <scratch>` | Writes `<scratch>\steps.json`, which drives the desktop app through scan, RAW source, editor, writing copies and TIFF export on `<scratch>\set16c` (a copy of `raw16`). See "Driving the app" in CLAUDE.md. |
+
+Figures these produced are recorded in PLAN.md next to the feature they belong to.

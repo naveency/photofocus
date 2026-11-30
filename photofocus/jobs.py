@@ -285,9 +285,46 @@ def _engine_install(job: Job, conn, root: Path, opts: dict) -> dict:
     except Exception as e:  # noqa: BLE001
         why = str(e) if isinstance(e, RuntimeError) else f"the download failed ({e})"
         raise Problem(f"RawTherapee was not installed: {why}.") from e
-    db.set_option(conn, "raw_source", "engine")
-    job.say(f"RawTherapee {rawengine.VERSION} is installed; RAW files of this folder are now developed from sensor data")
+    # What it was fetched for: every RAW of this folder, or only those that need it.
+    source = "auto" if opts.get("source") == "auto" else "engine"
+    db.set_option(conn, "raw_source", source)
+    job.say(f"RawTherapee {rawengine.VERSION} is installed; "
+            + ("RAW files of this folder that need a large correction are now developed from sensor data"
+               if source == "auto" else "RAW files of this folder are now developed from sensor data"))
     return {"path": str(exe)}
+
+
+def _tiff(job: Job, conn, root: Path, opts: dict) -> dict:
+    """Export chosen RAW photos as 16-bit TIFFs into a folder of the user's choosing."""
+    from photofocus import fix, settings
+
+    dest = Path(str(opts.get("dest") or ""))
+    if not opts.get("dest") or not dest.is_dir():
+        raise Problem("Choose the folder the TIFFs should go to.")
+    try:
+        dest.resolve().relative_to(root.resolve())
+    except ValueError:
+        pass
+    else:
+        raise Problem("Choose a folder outside this photo folder: a TIFF saved inside it "
+                      "would be taken for another photo at the next scan.")
+    ids = [int(i) for i in opts.get("file_ids") or []]
+    settings.extract(conn, root, progress=job.begin("Reading camera settings"))
+    try:
+        st = fix.export_tiff(conn, root, ids, dest, progress=job.begin("Developing and writing TIFFs"),
+                             check=job.check)
+    except RuntimeError as e:
+        raise Problem(f"No TIFF was written: {e}.") from e
+    done = st["written"] + st["replaced"]
+    for name, why in st["failed"][:20]:
+        job.say(f"  not written: {name} ({why})")
+    job.say(f"{done} TIFF{'s' if done != 1 else ''} written to {dest} ({_human(st['bytes'])})"
+            + (f", {st['replaced']} of them replacing one already there" if st["replaced"] else "")
+            + (f"; {st['skipped']} left out (only kept RAW photos can be exported)" if st["skipped"] else "")
+            + (f"; {len(st['failed'])} failed" if st["failed"] else ""))
+    if st["failed"] and not done:
+        raise Problem(f"No TIFF was written: {st['failed'][0][1]}.")
+    return {"written": done, "failed": len(st["failed"]), "dest": str(dest)}
 
 
 def _clean(job: Job, conn, root: Path, opts: dict) -> dict:
@@ -353,7 +390,7 @@ def _reset(job: Job, conn, root: Path, opts: dict) -> dict:
     return st
 
 
-ACTIONS = {"scenes": _scenes, "upload": _upload, "reset": _reset, "import": _import, "scan": _scan, "repick": _repick, "apply": _apply, "undo": _undo, "restore": _restore,
+ACTIONS = {"tiff": _tiff, "scenes": _scenes, "upload": _upload, "reset": _reset, "import": _import, "scan": _scan, "repick": _repick, "apply": _apply, "undo": _undo, "restore": _restore,
            "fix": _fix, "auto": _auto, "auto_undo": _auto_undo, "clean": _clean, "engine_install": _engine_install, "organise": _organise, "organise_undo": _organise_undo}
 
 _jobs: dict[str, Job] = {}
