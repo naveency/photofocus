@@ -88,10 +88,14 @@ function home() {
 // project, with the libraries it needs beside it. The ffmpeg on this computer's
 // PATH is not used: it may be a build that cannot be passed on, or one whose
 // program file does not run without the rest of its folder.
-const FFMPEG_ASSET = /^ffmpeg-n[\d.]+-latest-win64-lgpl-shared-[\d.]+\.zip$/;
+// The project publishes each day's builds twice: under the tag "latest" with steady names
+// (ffmpeg-n9.1-latest-...), and as a dated release whose names carry the commit
+// (ffmpeg-n9.1-7-gb19b76de55-...). Which of the two GitHub calls the latest release has
+// changed before, so the "latest" tag is asked for by name and both spellings are known.
+const FFMPEG_ASSET = /^ffmpeg-n[\d.]+-(latest|\d+-g[0-9a-f]+)-win64-lgpl-shared-[\d.]+\.zip$/;
 
 async function bundleFfmpeg(dest) {
-  const api = await fetch('https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest',
+  const api = await fetch('https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest',
     { headers: { 'User-Agent': 'photofocus-build', Accept: 'application/vnd.github+json' } });
   if (!api.ok) fail(`could not list the ffmpeg builds (HTTP ${api.status}).`);
   const assets = (await api.json()).assets.filter((a) => FFMPEG_ASSET.test(a.name));
