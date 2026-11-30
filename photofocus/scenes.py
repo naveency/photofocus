@@ -61,9 +61,6 @@ def chosen_pick(conn) -> str:
     return how if how in PICKS else PICKS[0]
 
 
-_NO_FACES = {"faces": 0, "eyes_closed": 0, "eyes_unknown": 0, "face_sharp": None}
-
-
 def _epoch(capture_time) -> float | None:
     if not capture_time:
         return None
@@ -167,46 +164,32 @@ def rebuild(conn, root=None, progress=None) -> dict:
         if len(shots) >= 2:
             found.append((run, shots))
 
-    total, seen, scorer = sum(len(shots) for _, shots in found), 0, None
     groups = files = moves = 0
-    try:
-        for run, shots in found:
+    if root is not None:   # the slow part: several photos at once
+        pick.read_faces(conn, root, [s["rep"] for _, shots in found for s in shots], progress)
+    for run, shots in found:
+        for s in shots:
+            s["q"] = pick.quality(conn, s["rep"]["id"]) or pick.NO_FACES
+        for shots in _by_people(shots):
+            if len(shots) < 2:
+                continue
+            if set.intersection(*(together.get(m["id"], set()) for s in shots for m in s["files"])):
+                continue   # one shot: a RAW and its JPEG
+            best, why = pick._choose(shots)
+            why = why.split(": ", 1)[1]   # "IMG_1 (eyes open on 3 of 3 faces)"
+            span = _span((shots[-1]["t"] or 0) - (shots[0]["t"] or 0))
+            reason = (f"Same scene: {len(shots)} shots taken within {span} that look alike. "
+                      + (f"Kept the best, {why}; the others are set aside." if set_aside
+                         else f"Suggested best: {why}. Nothing is set aside for you."))
+            gid = conn.execute("INSERT INTO groups (kind, reason) VALUES ('scene', ?)", (reason,)).lastrowid
             for s in shots:
-                row = conn.execute("SELECT * FROM quality WHERE file_id=?", (s["rep"]["id"],)).fetchone()
-                if row is None and root is None:
-                    s["q"] = _NO_FACES
-                else:
-                    if row is None and scorer is None:
-                        from photofocus.faces import FaceScorer
-
-                        scorer = FaceScorer()
-                    s["q"] = pick._quality(conn, root, scorer, s["rep"])
-                seen += 1
-                if progress:
-                    progress(seen, total)
-            for shots in _by_people(shots):
-                if len(shots) < 2:
-                    continue
-                if set.intersection(*(together.get(m["id"], set()) for s in shots for m in s["files"])):
-                    continue   # one shot: a RAW and its JPEG
-                best, why = pick._choose(shots)
-                why = why.split(": ", 1)[1]   # "IMG_1 (eyes open on 3 of 3 faces)"
-                span = _span((shots[-1]["t"] or 0) - (shots[0]["t"] or 0))
-                reason = (f"Same scene: {len(shots)} shots taken within {span} that look alike. "
-                          + (f"Kept the best, {why}; the others are set aside." if set_aside
-                             else f"Suggested best: {why}. Nothing is set aside for you."))
-                gid = conn.execute("INSERT INTO groups (kind, reason) VALUES ('scene', ?)", (reason,)).lastrowid
-                for s in shots:
-                    role = "move" if set_aside and s is not best else "keeper"
-                    for m in s["files"]:
-                        conn.execute("INSERT INTO group_members (group_id, file_id, role, score) VALUES (?,?,?,?)",
-                                     (gid, m["id"], role, 1.0 if s is best else 0.0))
-                        files += 1
-                        moves += role == "move"
-                groups += 1
-            conn.commit()
-    finally:
-        if scorer is not None:
-            scorer.close()
+                role = "move" if set_aside and s is not best else "keeper"
+                for m in s["files"]:
+                    conn.execute("INSERT INTO group_members (group_id, file_id, role, score) VALUES (?,?,?,?)",
+                                 (gid, m["id"], role, 1.0 if s is best else 0.0))
+                    files += 1
+                    moves += role == "move"
+            groups += 1
+        conn.commit()
     conn.commit()
     return {"groups": groups, "files": files, "moves": moves}

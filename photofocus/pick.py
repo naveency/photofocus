@@ -21,10 +21,16 @@ from __future__ import annotations
 import json
 from pathlib import PurePosixPath
 
-from photofocus import imaging, neardup
+from photofocus import imaging, neardup, parallel
 from photofocus.bktree import hamming
-from photofocus.faces import ANALYSIS_EDGE, FaceScorer
+from photofocus.faces import ANALYSIS_EDGE, ScorerPool
 from photofocus.grouping import _keeper_sort_key
+
+# Photos whose faces are read at once. The face models spread one photo's work
+# over several cores themselves, so more readers gain little (193 photos on 20
+# cores: 63 s with one, 26 s with 3, 17 s with 6, 14 s with 12 or 19), and each
+# reader holds its own copy of the models in memory.
+FACES_AT_ONCE = 8
 
 _MISSING_FACE_PENALTY = 0.5
 _UNKNOWN_EYES_PENALTY = 0.25
@@ -137,22 +143,60 @@ def _luma(root, m: dict) -> float | None:
     return float(np.asarray(img.convert("L"), dtype=np.float32).mean()) if img is not None else None
 
 
-def _quality(conn, root, scorer: FaceScorer, m: dict) -> dict:
-    row = conn.execute("SELECT * FROM quality WHERE file_id=?", (m["id"],)).fetchone()
-    if row is not None:
-        return {"faces": row["faces"] or 0, "eyes_closed": row["eyes_closed"] or 0,
-                "eyes_unknown": row["eyes_unknown"] or 0, "face_sharp": row["face_sharp"]}
-    img = imaging.load_upright(root, m["id"], m["rel_path"], m["kind"], m["orientation"],
-                               ANALYSIS_EDGE)
-    q = scorer.score(img) if img is not None else {
-        "faces": 0, "eyes_closed": 0, "eyes_unknown": 0, "face_sharp": None, "detail": []}
-    conn.execute(
-        "INSERT OR REPLACE INTO quality (file_id, faces, eyes_closed, eyes_unknown, "
-        "face_sharp, detail) VALUES (?,?,?,?,?,?)",
-        (m["id"], q["faces"], q["eyes_closed"], q["eyes_unknown"], q["face_sharp"],
-         json.dumps(q["detail"])),
-    )
-    return q
+NO_FACES = {"faces": 0, "eyes_closed": 0, "eyes_unknown": 0, "face_sharp": None}
+
+
+def quality(conn, file_id: int) -> dict | None:
+    """What was found in a photo when its faces were read, or None if they
+    have not been."""
+    row = conn.execute("SELECT * FROM quality WHERE file_id=?", (file_id,)).fetchone()
+    if row is None:
+        return None
+    return {"faces": row["faces"] or 0, "eyes_closed": row["eyes_closed"] or 0,
+            "eyes_unknown": row["eyes_unknown"] or 0, "face_sharp": row["face_sharp"]}
+
+
+def read_faces(conn, root, members: list[dict], progress=None, luma: bool = False) -> dict:
+    """Read the faces of these photos, several photos at once, and keep what
+    was found in `quality`. A photo read on an earlier scan is not read again.
+    With `luma`, each photo's average brightness is measured on the way and
+    returned by file id."""
+    members = list({m["id"]: m for m in members}.values())
+    have = {r["file_id"] for r in conn.execute("SELECT file_id FROM quality")}
+    pool = ScorerPool()
+    lumas: dict = {}
+    seen = 0
+
+    def work(m):
+        q = None
+        if m["id"] not in have:
+            img = imaging.load_upright(root, m["id"], m["rel_path"], m["kind"], m["orientation"],
+                                       ANALYSIS_EDGE)
+            q = pool.score(img) if img is not None else {**NO_FACES, "detail": []}
+        return q, (_luma(root, m) if luma else None)
+
+    def record(m, found):
+        nonlocal seen
+        q, lumas[m["id"]] = found
+        if q is not None:
+            conn.execute(
+                "INSERT OR REPLACE INTO quality (file_id, faces, eyes_closed, eyes_unknown, "
+                "face_sharp, detail) VALUES (?,?,?,?,?,?)",
+                (m["id"], q["faces"], q["eyes_closed"], q["eyes_unknown"], q["face_sharp"],
+                 json.dumps(q["detail"])),
+            )
+        seen += 1
+        if seen % 50 == 0:
+            conn.commit()
+        if progress:
+            progress(seen, len(members))
+
+    try:
+        parallel.for_each(work, members, record, limit=FACES_AT_ONCE)
+    finally:
+        pool.close()
+        conn.commit()   # stopped half way, what was read is kept
+    return lumas
 
 
 def _choose(cluster: list[dict]) -> tuple[dict, str]:
@@ -223,47 +267,43 @@ def run(conn, root, progress=None) -> dict:
     if not gids:
         return stats
 
-    scorer = FaceScorer()
-    try:
-        for n, gid in enumerate(gids, 1):
-            members = _load_group(conn, gid)
-            shots = _shots(members)
-            if len(shots) > 1:   # who is in each shot decides what counts as a retake
-                for s in shots:
-                    s["q"] = _quality(conn, root, scorer, s["rep"])
-                    s["luma"] = _luma(root, s["rep"])
-                    stats["shots_scored"] += 1
-            clusters = _split(shots)
-            conn.execute("DELETE FROM groups WHERE id=?", (gid,))
-            for cluster in clusters:
-                if len(cluster) == 1:
-                    files = cluster[0]["files"]
-                    if len(files) > 1:  # a lone RAW+JPEG pair
-                        roles = _winner_roles(cluster[0])
-                        if all(r == "keeper" for r in roles.values()):
-                            roles = {fid: "keep_both" for fid in roles}
-                        _emit(conn, "raw_jpeg", "RAW + JPEG of the same shot", roles, {})
-                    else:
-                        stats["split_off"] += 1
-                    continue
-                best, reason = _choose(cluster)
-                roles: dict[int, str] = {}
-                scores: dict[int, float] = {}
-                for s in cluster:
-                    if s is best:
-                        roles.update(_winner_roles(s))
-                    else:
-                        roles.update({m["id"]: "move" for m in s["files"]})
-                    for m in s["files"]:
-                        scores[m["id"]] = s["q"]["face_sharp"] or s["sharp"]
-                _emit(conn, "near", reason, roles, scores)
-                stats["groups_out"] += 1
-                stats["kept"] += sum(1 for r in roles.values() if r == "keeper")
-                stats["moves"] += sum(1 for r in roles.values() if r == "move")
-            conn.commit()
-            if progress:
-                progress(n, len(gids))
-    finally:
-        scorer.close()
+    # Reading the faces is what takes the time, so every group's shots are read
+    # first, several at once; choosing within the groups is then quick.
+    groups = [(gid, _shots(_load_group(conn, gid))) for gid in gids]
+    judged = [s for _, shots in groups if len(shots) > 1 for s in shots]
+    lumas = read_faces(conn, root, [s["rep"] for s in judged], progress, luma=True)
+    for s in judged:   # who is in each shot decides what counts as a retake
+        s["q"] = quality(conn, s["rep"]["id"])
+        s["luma"] = lumas[s["rep"]["id"]]
+        stats["shots_scored"] += 1
+    for gid, shots in groups:
+        clusters = _split(shots)
+        conn.execute("DELETE FROM groups WHERE id=?", (gid,))
+        for cluster in clusters:
+            if len(cluster) == 1:
+                files = cluster[0]["files"]
+                if len(files) > 1:  # a lone RAW+JPEG pair
+                    roles = _winner_roles(cluster[0])
+                    if all(r == "keeper" for r in roles.values()):
+                        roles = {fid: "keep_both" for fid in roles}
+                    _emit(conn, "raw_jpeg", "RAW + JPEG of the same shot", roles, {})
+                else:
+                    stats["split_off"] += 1
+                continue
+            best, reason = _choose(cluster)
+            roles: dict[int, str] = {}
+            scores: dict[int, float] = {}
+            for s in cluster:
+                if s is best:
+                    roles.update(_winner_roles(s))
+                else:
+                    roles.update({m["id"]: "move" for m in s["files"]})
+                for m in s["files"]:
+                    scores[m["id"]] = s["q"]["face_sharp"] or s["sharp"]
+            _emit(conn, "near", reason, roles, scores)
+            stats["groups_out"] += 1
+            stats["kept"] += sum(1 for r in roles.values() if r == "keeper")
+            stats["moves"] += sum(1 for r in roles.values() if r == "move")
+        conn.commit()
     stats["live_clips"] = neardup.attach_companions(conn)
     return stats

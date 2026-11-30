@@ -8,7 +8,14 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-_CHUNK = 1 << 20  # 1 MiB
+from photofocus import parallel
+
+# Read in large pieces: with a few files being read at once, a disk with moving
+# parts then spends its time reading, not travelling between the files.
+_CHUNK = 4 << 20  # 4 MiB
+# Reading is the slow part here, not the arithmetic. A few files at once suits a
+# solid-state disk; more would only make a hard disk or a memory card thrash.
+_AT_ONCE = 4
 
 
 def sha256_file(path: Path) -> str:
@@ -25,15 +32,26 @@ def hash_all(conn, root: Path, progress=None) -> int:
         "SELECT id, rel_path FROM files WHERE sha256 IS NULL"
     ).fetchall()
     total = len(rows)
-    for i, r in enumerate(rows, 1):
+    seen = 0
+
+    def work(r):
         try:
-            digest = sha256_file(root / r["rel_path"])
+            return sha256_file(root / r["rel_path"])
         except OSError:
-            continue
-        conn.execute("UPDATE files SET sha256=? WHERE id=?", (digest, r["id"]))
-        if i % 200 == 0:
+            return None
+
+    def record(r, digest):
+        nonlocal seen
+        seen += 1
+        if digest is not None:
+            conn.execute("UPDATE files SET sha256=? WHERE id=?", (digest, r["id"]))
+        if seen % 200 == 0:
             conn.commit()
         if progress:
-            progress(i, total)
-    conn.commit()
+            progress(seen, total)
+
+    try:
+        parallel.for_each(work, rows, record, limit=_AT_ONCE)
+    finally:
+        conn.commit()
     return total

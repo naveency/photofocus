@@ -10,7 +10,7 @@ from pathlib import Path
 
 import imagehash
 
-from photofocus import imaging
+from photofocus import imaging, parallel
 
 
 def _hash_image(img):
@@ -29,9 +29,11 @@ def compute(conn, root: Path, progress=None) -> int:
         "WHERE h.file_id IS NULL"
     ).fetchall()
     total = len(rows)
-    done = 0
+    seen = done = 0
 
-    for i, r in enumerate(rows, 1):
+    def work(r):
+        """Decode one file (for a RAW: pull out and keep its preview) and hash
+        it. This is most of a first scan, and it runs on every core."""
         kind = r["kind"]
         if kind == "video":
             img = imaging.video_frame(root, r["id"], r["rel_path"], r["duration"])
@@ -39,25 +41,27 @@ def compute(conn, root: Path, progress=None) -> int:
         else:
             img = imaging.load_image(root, r["id"], r["rel_path"], kind)
             sharp = imaging.sharpness(img) if img is not None else None
-
         if img is None:
-            # Record an empty row so we don't retry a broken file every run.
-            conn.execute(
-                "INSERT OR REPLACE INTO hashes (file_id, phash, dhash, sharpness) "
-                "VALUES (?, NULL, NULL, NULL)", (r["id"],),
-            )
-        else:
-            phash, dhash = _hash_image(img)
-            conn.execute(
-                "INSERT OR REPLACE INTO hashes (file_id, phash, dhash, sharpness) "
-                "VALUES (?, ?, ?, ?)", (r["id"], phash, dhash, sharp),
-            )
-            done += 1
+            return None
+        return (*_hash_image(img), sharp)
 
-        if i % 100 == 0:
+    def record(r, found):
+        nonlocal seen, done
+        seen += 1
+        # A broken file gets an empty row, so it is not retried every run.
+        phash, dhash, sharp = found or (None, None, None)
+        conn.execute(
+            "INSERT OR REPLACE INTO hashes (file_id, phash, dhash, sharpness) "
+            "VALUES (?, ?, ?, ?)", (r["id"], phash, dhash, sharp),
+        )
+        done += found is not None
+        if seen % 100 == 0:
             conn.commit()
         if progress:
-            progress(i, total)
+            progress(seen, total)
 
-    conn.commit()
+    try:
+        parallel.for_each(work, rows, record)
+    finally:
+        conn.commit()
     return done

@@ -12,6 +12,8 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
+from photofocus import parallel
+
 # Printable values, except the ones suffixed '#' (numeric).
 _TAGS = [
     "Orientation#", "WhiteBalance", "ColorTemperature#", "WBShiftAB#", "WBShiftGM#",
@@ -74,9 +76,11 @@ def extract(conn, root: Path, progress=None) -> int:
     id_by_abs = {str((root / r["rel_path"]).resolve()): r["id"] for r in rows}
     todo = [root / r["rel_path"] for r in rows]
     seen: set[int] = set()
+    read = 0
 
-    for i in range(0, len(todo), _BATCH):
-        for rec in _run_exiftool(todo[i : i + _BATCH]):
+    def record(batch, recs):
+        nonlocal read
+        for rec in recs:
             src = rec.get("SourceFile")
             fid = id_by_abs.get(str(Path(src).resolve())) if src else None
             if fid is None:
@@ -102,8 +106,12 @@ def extract(conn, root: Path, progress=None) -> int:
             )
             seen.add(fid)
         conn.commit()
+        read += len(batch)
         if progress:
-            progress(min(i + _BATCH, len(todo)), len(todo))
+            progress(read, len(todo))
+
+    # exiftool works through one batch on one core; several run side by side.
+    parallel.for_each(_run_exiftool, parallel.batches(todo, _BATCH), record)
 
     # Files exiftool said nothing about still get a row, so they aren't retried.
     for r in rows:

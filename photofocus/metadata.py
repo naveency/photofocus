@@ -8,6 +8,8 @@ import json
 import subprocess
 from pathlib import Path
 
+from photofocus import parallel
+
 # Tags requested from exiftool, in capture-time preference order for the date.
 _DATE_TAGS = ["DateTimeOriginal", "CreateDate", "CreationDate", "MediaCreateDate"]
 _TAGS = _DATE_TAGS + [
@@ -83,11 +85,11 @@ def extract(conn, root: Path, progress=None) -> int:
 
     id_by_abs = {str((root / r["rel_path"]).resolve()): r["id"] for r in rows}
     todo = [root / r["rel_path"] for r in rows]
-    done = 0
+    done = seen = 0
 
-    for i in range(0, len(todo), _BATCH):
-        batch = todo[i : i + _BATCH]
-        for rec in _run_exiftool(batch):
+    def record(batch, recs):
+        nonlocal done, seen
+        for rec in recs:
             src = rec.get("SourceFile")
             if not src:
                 continue
@@ -120,7 +122,10 @@ def extract(conn, root: Path, progress=None) -> int:
             )
             done += 1
         conn.commit()
+        seen += len(batch)
         if progress:
-            progress(min(i + _BATCH, len(todo)), len(todo))
+            progress(seen, len(todo))
 
+    # exiftool works through one batch on one core; several run side by side.
+    parallel.for_each(_run_exiftool, parallel.batches(todo, _BATCH), record)
     return done

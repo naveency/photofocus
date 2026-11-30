@@ -11,6 +11,7 @@ people and ignored, so a stranger blinking at the back doesn't veto a photo."""
 from __future__ import annotations
 
 import os
+import threading
 import urllib.request
 from pathlib import Path
 
@@ -80,6 +81,33 @@ class _QuietStderr:
         os.dup2(self._saved, 2)
         os.close(self._null)
         os.close(self._saved)
+
+
+class ScorerPool:
+    """Face scoring for several photos at once: a FaceScorer of its own for each
+    thread that asks, since one cannot be shared (the models keep state between
+    calls). They are made when first needed and closed together."""
+
+    def __init__(self):
+        self._local = threading.local()
+        self._all: list[FaceScorer] = []
+        self._lock = threading.Lock()
+
+    def score(self, img: Image.Image) -> dict:
+        scorer = getattr(self._local, "scorer", None)
+        if scorer is None:
+            # One at a time: loading silences the whole process's stderr meanwhile.
+            with self._lock:
+                scorer = FaceScorer()
+                self._all.append(scorer)
+            self._local.scorer = scorer
+        return scorer.score(img)
+
+    def close(self):
+        with self._lock:
+            for scorer in self._all:
+                scorer.close()
+            self._all.clear()
 
 
 class FaceScorer:

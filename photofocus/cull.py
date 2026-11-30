@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from photofocus import imaging, neardup
+from photofocus import imaging, neardup, parallel
 from photofocus.db import DB_DIRNAME
 
 _GROUP_SIZE = 60           # members per group, so one problem never fills the page
@@ -33,7 +33,10 @@ def _measure(conn, root: Path, progress=None) -> None:
         "SELECT f.id, f.rel_path, f.kind, s.orientation FROM files f "
         "LEFT JOIN looks l ON l.file_id = f.id LEFT JOIN settings s ON s.file_id = f.id "
         "WHERE (l.file_id IS NULL OR l.luma_std IS NULL) AND f.kind IN ('image','raw','video')").fetchall()
-    for n, r in enumerate(rows, 1):
+    seen = 0
+
+    def work(r):
+        """Make the photo's thumbnail (the slow part) and measure it."""
         mean = dark = bright = std = hist = None
         rel = imaging.thumb_rel(root, r["id"], r["rel_path"], r["kind"], r["orientation"])
         if rel is not None:
@@ -54,13 +57,22 @@ def _measure(conn, root: Path, progress=None) -> None:
                 pass
         if std is None:
             std = -1.0   # measured, and it could not be read: do not try again every scan
+        return mean, dark, bright, std, hist
+
+    def record(r, figures):
+        nonlocal seen
         conn.execute("INSERT OR REPLACE INTO looks (file_id, luma_mean, dark_frac, bright_frac, luma_std, hist) "
-                     "VALUES (?,?,?,?,?,?)", (r["id"], mean, dark, bright, std, hist))
-        if n % 100 == 0:
+                     "VALUES (?,?,?,?,?,?)", (r["id"], *figures))
+        seen += 1
+        if seen % 100 == 0:
             conn.commit()
         if progress:
-            progress(n, len(rows))
-    conn.commit()
+            progress(seen, len(rows))
+
+    try:
+        parallel.for_each(work, rows, record)
+    finally:
+        conn.commit()
 
 
 def _is_screenshot(rel_path: str, ext: str, camera) -> bool:

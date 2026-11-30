@@ -321,8 +321,36 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
 - [ ] **F. iPhone HDR.** Corrected copies of HEIC photos are written as JPEG,
       which probably drops the HDR gain map (unverified). If so: copy untouched
       HEICs as they are, or write HEIC back out.
-- [ ] **G. Faster scans.** Hashing, thumbnails and face detection run one file
-      at a time; run them in parallel.
+- [x] **G. Faster scans.** Done 2026-11-29. Every stage that works file by
+      file now works on several files at once (`parallel.py`): reading dates
+      and settings (exiftool batches side by side), exact-copy hashing (4 files
+      at once, since the disk is the limit there), RAW previews and picture
+      hashes, thumbnails and brightness figures, and reading faces (8 photos
+      at once, each thread with its own copy of the models; in `pick.py` and
+      `scenes.py` the faces of all groups are now read first, then the groups
+      are decided). Threads, not processes: the work is in exiftool, ffmpeg,
+      Pillow, OpenCV, hashlib and the face models, none of which hold
+      Python's lock. The index is still written by one thread only.
+      Cores: all the logical cores the process may use but one, counted the
+      same way on x64 and ARM, Windows, macOS and Linux. Files are handed out
+      one at a time, so fast and slow cores (Intel P and E, Apple and other
+      ARM) each take what they can. Cached pictures are now written under
+      another name and renamed, so a half-written one is never taken as made.
+      Measured on a 12-core, 20-thread Intel i7-12700K, files already in the
+      system's file cache, first scan:
+      - 96 CR3 + 2 videos: 64 s before, 11 s now (previews and hashes 48 s
+        to 6 s).
+      - 193 JPEGs with faces in most: 142 s before, 28 to 32 s now (hashes 52
+        s to 10 s, faces 65 s to 14 to 17 s, thumbnails 16 s to 2 s).
+      Both indexes compared table by table with the ones from before: the
+      same hashes, faces, figures and groups. Stopping a scan takes effect
+      within about a second in each stage, and the next scan carries on.
+      Run in the app on the 16 representative CR3 (4 s) and the 193 JPEGs
+      (35 s). Not tried: a processor with fewer cores, ARM, macOS or Linux
+      (the count of cores is read the standard way there, but nothing was
+      run), a hard disk or a memory card, files not yet in the file cache.
+      Not part of this: writing corrected copies, still one photo at a time
+      (about 2 s each).
 - [ ] **H. Side-by-side compare.** Two burst frames next to each other with zoom
       locked on the same face.
 - [ ] **I. Blank frames grouped as duplicates.** Two different flat frames (one

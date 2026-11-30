@@ -9,7 +9,9 @@ fallback when a RAW has no usable embedded preview."""
 from __future__ import annotations
 
 import io
+import os
 import subprocess
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -40,6 +42,21 @@ def preview_path(root: Path, file_id: int) -> Path:
     return _cache_dir(root) / f"{file_id}.jpg"
 
 
+def _save_whole(im: Image.Image, dest: Path, quality: int) -> None:
+    """Write a cached picture so that it is either there in full or not there.
+    Several files are worked on at once, and a picture is taken as made as soon
+    as its file exists: a half-written one must never be seen under its name."""
+    tmp = dest.with_name(f"{dest.stem}.{os.getpid()}-{threading.get_ident()}.part")
+    try:
+        im.save(tmp, "JPEG", quality=quality)
+        os.replace(tmp, dest)
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
 def _extract_raw_preview(abs_path: Path, dest: Path) -> bool:
     for tag in _PREVIEW_TAGS:
         out = runtime.exiftool(["-b", f"-{tag}", str(abs_path)], timeout=120)
@@ -52,7 +69,7 @@ def _extract_raw_preview(abs_path: Path, dest: Path) -> bool:
                 im.draft("RGB", (_PREVIEW_EDGE, _PREVIEW_EDGE))
                 im = im.convert("RGB")
                 im.thumbnail((_PREVIEW_EDGE, _PREVIEW_EDGE))
-                im.save(dest, "JPEG", quality=85)
+                _save_whole(im, dest, 85)
                 return True
             except Exception:  # noqa: BLE001
                 continue  # corrupt preview: try the next tag
@@ -66,7 +83,7 @@ def _extract_raw_preview(abs_path: Path, dest: Path) -> bool:
             rgb = raw.postprocess(half_size=True, no_auto_bright=True, user_flip=0)
         im = Image.fromarray(rgb)
         im.thumbnail((_PREVIEW_EDGE, _PREVIEW_EDGE))
-        im.save(dest, "JPEG", quality=85)
+        _save_whole(im, dest, 85)
         return True
     except Exception:  # noqa: BLE001
         return False
@@ -178,5 +195,5 @@ def thumb_rel(root: Path, file_id: int, rel_path: str, kind: str,
             im = load_upright(root, file_id, rel_path, kind, orientation, edge)
         if im is None:
             return None
-        im.save(dest, "JPEG", quality=80 if edge <= 512 else 88)
+        _save_whole(im, dest, 80 if edge <= 512 else 88)
     return f"cache/{folder}/{file_id}.jpg"
