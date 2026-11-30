@@ -1,6 +1,6 @@
 [project]
 name = "photofocus"
-version = "0.4.7"
+version = "0.4.8"
 description = "Clean up a folder of photos and videos. FOCUS: Find duplicates, Organise, Correct colour, Upload, Select the best shot."
 requires-python = ">=3.11"
 license = { text = "MIT" }
