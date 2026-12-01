@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from photofocus import imaging, neardup, parallel
+from photofocus import explain, imaging, neardup, parallel
 from photofocus.db import DB_DIRNAME
 
 _GROUP_SIZE = 60           # members per group, so one problem never fills the page
@@ -85,6 +85,7 @@ def _is_screenshot(rel_path: str, ext: str, camera) -> bool:
 def rebuild(conn, root: Path, progress=None) -> dict:
     """Recompute the 'cull' groups. Returns {problem: number of files}."""
     conn.execute("DELETE FROM groups WHERE kind='cull'")
+    explain.forget(conn, "flag")
     _measure(conn, root, progress)
 
     aside = {r["file_id"] for r in conn.execute(
@@ -101,6 +102,7 @@ def rebuild(conn, root: Path, progress=None) -> dict:
     median = statistics.median(sharp) if len(sharp) >= 5 else None
 
     found: dict[str, list[int]] = {}
+    facts: dict[int, dict] = {}   # the figures behind each, for explain.py
     for r in rows:
         flat = r["luma_std"] is not None and 0 <= r["luma_std"] < _BLANK_STD
         if r["kind"] == "video":
@@ -108,21 +110,29 @@ def rebuild(conn, root: Path, progress=None) -> dict:
                 continue
             if r["duration"] is not None and r["duration"] < _SHORT_VIDEO:
                 found.setdefault("short", []).append(r["id"])
+                facts[r["id"]] = {"seconds": r["duration"]}
             elif flat:   # judged by one frame from the middle, so only a suggestion
                 found.setdefault("blank", []).append(r["id"])
+                facts[r["id"]] = {"std": r["luma_std"]}
             continue
         if _is_screenshot(r["rel_path"], r["ext"], r["camera"]):
             found.setdefault("screenshot", []).append(r["id"])
+            name = r["rel_path"].rsplit("/", 1)[-1].lower()
+            facts[r["id"]] = {"by": "name" if "screen" in name else "png"}
             continue   # sharpness and brightness mean nothing for a screenshot
         if r["luma_mean"] is not None and (r["luma_mean"] < 0.06 or r["dark_frac"] > 0.9):
             found.setdefault("dark", []).append(r["id"])
+            facts[r["id"]] = {"mean": r["luma_mean"], "dark": r["dark_frac"]}
         elif r["bright_frac"] is not None and r["bright_frac"] > 0.6:
             found.setdefault("bright", []).append(r["id"])
+            facts[r["id"]] = {"bright": r["bright_frac"]}
         elif flat:
             found.setdefault("blank", []).append(r["id"])
+            facts[r["id"]] = {"std": r["luma_std"]}
         elif (median and r["sharpness"] is not None
               and r["sharpness"] < _BLUR_ABS and r["sharpness"] < _BLUR_RATIO * median):
             found.setdefault("blurry", []).append(r["id"])
+            facts[r["id"]] = {"sharp": r["sharpness"], "median": median, "ratio": round(r["sharpness"] / median, 3)}
 
     reasons = {
         "blurry": "Blurry: much less sharp than the rest of this folder",
@@ -133,6 +143,8 @@ def rebuild(conn, root: Path, progress=None) -> dict:
         "short": "Very short videos: possibly recorded by accident",
     }
     for key, ids in found.items():
+        for fid in ids:
+            explain.record(conn, fid, "flag", key, **facts.get(fid, {}))
         for i in range(0, len(ids), _GROUP_SIZE):
             gid = conn.execute("INSERT INTO groups (kind, reason) VALUES ('cull', ?)",
                                (reasons[key],)).lastrowid

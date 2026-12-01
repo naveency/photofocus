@@ -21,6 +21,7 @@ import shutil
 from pathlib import Path
 
 from photofocus.db import DB_DIRNAME
+from photofocus.explain import WHY_NAME
 from photofocus.media import DUPES_DIRNAME, FIXED_DIRNAME, REJECTED_DIRNAME
 from photofocus.organise import _prune
 
@@ -47,6 +48,8 @@ def _unrecorded(root: Path, known: set[str]) -> list[tuple[Path, Path]]:
         base = root / name
         if base.is_dir():
             for p in sorted(base.rglob("*")):
+                if p == base / WHY_NAME:
+                    continue   # the app's own list of what is there, not a photo
                 if p.is_file() and p.relative_to(root).as_posix() not in known:
                     out.append((p, root / p.relative_to(base)))
     return out
@@ -97,6 +100,8 @@ def put_back(conn, root: Path, progress=None) -> dict:
             src.rename(dst)
             _prune(root, src.parent)
             restored += 1
+    from photofocus import explain
+    explain.write_why_files(conn, root)   # what is still there, if anything was blocked
     return {"restored": restored, "blocked": blocked, "gone": gone}
 
 
@@ -108,6 +113,7 @@ def remove_made(root: Path) -> dict:
     for name in ASIDE:           # only if empty: rmdir refuses a folder with anything in it
         base = root / name
         if base.is_dir():
+            (base / WHY_NAME).unlink(missing_ok=True)
             for d in sorted((p for p in base.rglob("*") if p.is_dir()), reverse=True):
                 try:
                     d.rmdir()

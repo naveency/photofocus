@@ -134,11 +134,42 @@ folder, open that folder, do the work there. Three rules hold throughout:
 
 | Tab | What you do there |
 |---|---|
-| Overview | Scan, see the counts and unusual camera settings, move the set-aside photos to `_dupes` and `_rejected` (and undo it), organise the kept photos into dated folders and rename them, for example to `Diwali_001`, `Diwali_002` … (and undo it), write the corrected copies. |
+| Overview | Scan, see what the scan did and the unusual camera settings, move the set-aside photos to `_dupes` and `_rejected` (and undo it), organise the kept photos into dated folders and rename them, for example to `Diwali_001`, `Diwali_002` … (and undo it), write the corrected copies. |
 | Review | Every group as thumbnails. **Keep this** / **Set aside** changes a pick, **Keep all** says "these are not duplicates", **Back to automatic** forgets your changes in a group. Click a photo for the large viewer: arrows step through photos and groups, `K` keeps, `X` sets aside. |
 | Edit | Every kept photo as its corrected copy will look. Click one to edit it with a live preview: **Rotate left / right** turns it a quarter turn at a time; how much of the automatic white balance to use, warmth, tint, exposure, contrast, highlights, shadows and saturation. **Highlights** brings bright areas such as a window or a white wall down (or up), **Shadows** lifts (or deepens) dark areas, each without changing the rest of the picture. An adjustment can be applied to the photo's whole scene. The **Level** slider turns a tilted photo up to 10° either way and trims the corners; **Suggest** proposes the angle from the straight lines in the picture. |
 | Upload | Send the finished set (`_fixed`) or the kept originals to a destination: another folder or drive, an S3 bucket (Amazon or compatible), or Google Photos. Destinations are set up once for the app; only new or changed files are sent each time. |
 | Clean up | What the app has put in the folder, with buttons to remove the cache, the index, or (permanently) the duplicates. |
+
+**Why the app did what it did.** Every photo has a **Why** panel listing each
+decision about it in plain sentences, with the figures behind it and a button
+to undo or change it. It is beside the photo in the Edit tab, in the Review
+viewer (`W` shows or hides it), and under a photo opened from All photos. For
+example:
+
+- "Kept as the best of 3 shots taken within a second: everyone's eyes are open
+  (5 faces), and its faces are the sharpest. Set aside: 179A0990 (less sharp);
+  179A0991 (much darker: the flash probably did not fire)." **Set aside** /
+  **Keep this** change the pick; **Back to automatic** forgets yours.
+- "Highlights -50: about two fifths of the picture is bright surroundings (a
+  window, a white wall, a lamp or a screen) and had gone nearly white. Brought
+  down so detail shows there again." **Undo** puts the slider back.
+- "Developed from the RAW's sensor data by RawTherapee, because bright areas are
+  brought down (Highlights -50) and a fifth of the camera's JPEG had gone pure
+  white: that detail is only in the sensor data."
+- "Shadows left alone: the faces are already well lit (49 of 100)." What was
+  looked at and left alone is folded under the decisions.
+
+Brightness is given from 0 (black) to 100 (white). After a scan the Overview
+says **What the scan did**, and after **Auto adjust all** the Edit tab says
+**What auto adjust did** ("4 had bright windows, walls or lamps brought down,
+4 had faces in shade lifted …"); **Show** beside a line shows just those
+photos. Hovering over a photo on the Review tab tells why it was kept or set
+aside. `_dupes` and `_rejected` each hold a `WHY.txt` listing every file there
+and why, kept up to date as files are moved there or put back, so the reason
+is not lost outside the app. **How Photo Focus decides** (bottom of the
+sidebar, and "How is this decided?" beside each line) gives the rules and
+thresholds. A folder scanned with an earlier version shows the reasons after
+its next scan, and for tone after the next auto adjust.
 
 The Review tab also lists two kinds of group that are not duplicates within
 the folder:
@@ -322,6 +353,7 @@ Environment variables, all optional:
 | `PHOTOFOCUS_RAWTHERAPEE` | Full path of `rawtherapee-cli`, when it is not found by itself. |
 | `PHOTOFOCUS_TOOLS` | Extra folders to search for exiftool and ffmpeg. |
 | `PHOTOFOCUS_MODELS` | Folder holding the face and pose models, instead of `~/.cache/photofocus-models`. |
+| `PHOTOFOCUS_WORKERS` | How many photos are worked on at once (scan, auto adjust, writing copies, TIFF export). By default the app uses every core but one, and for RAW conversions as many as the computer's memory holds; `1` means one at a time. |
 | `PHOTOFOCUS_PYTHON` | The Python the app starts the engine with, instead of `.venv`. |
 
 ## Licence

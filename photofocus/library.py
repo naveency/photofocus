@@ -81,6 +81,9 @@ def resolve(keep: Path, aside: Path) -> int:
     conn = db.connect(aside)
     try:
         conn.execute("DELETE FROM groups WHERE kind='cross' AND reason=?", (reason,))
+        from photofocus import explain
+        for fid in ids:
+            explain.record(conn, fid, "cross", "copy", kept_in=str(keep))
         for i in range(0, len(ids), _GROUP_SIZE):
             gid = conn.execute("INSERT INTO groups (kind, reason) VALUES ('cross', ?)",
                                (reason,)).lastrowid

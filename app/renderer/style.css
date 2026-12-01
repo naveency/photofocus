@@ -286,7 +286,7 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .level-row { display: flex; align-items: center; gap: .6rem; margin-top: .35rem; }
 .editor-stage .badge.engine-note { top: auto; bottom: 10px; }
 .editor-stage .badge { position: absolute; top: 10px; left: 10px; background: #000a; color: #fff; padding: .15rem .55rem; border-radius: 4px; font-size: 12px; }
-.editor-panel { width: 300px; flex: none; display: flex; flex-direction: column; gap: .8rem; overflow: hidden auto; padding-right: 6px; }
+.editor-panel { width: 340px; flex: none; display: flex; flex-direction: column; gap: .8rem; overflow: hidden auto; padding-right: 6px; }
 .slider label { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 2px; }
 .slider input { width: 100%; margin: 0; display: block; accent-color: var(--accent); }
 .slider .val { font-variant-numeric: tabular-nums; color: var(--muted); }
@@ -303,3 +303,41 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .modal-actions { display: flex; justify-content: flex-end; gap: .6rem; margin-top: 1.2rem; }
 #toast { position: fixed; bottom: 70px; left: 50%; transform: translateX(-50%); z-index: 60; background: #111c; color: #fff;
   padding: .5rem 1rem; border-radius: 8px; max-width: 70vw; }
+
+/* why: what the app decided about a photo, each line with its undo */
+.why { font-size: 12.5px; line-height: 1.45; user-select: text; white-space: normal; color: var(--text); }
+.why-head { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: .35rem; }
+.why-fold { border-top: 1px solid var(--line); padding-top: .6rem; }
+.why-wait { color: var(--muted); margin: .2rem 0; }
+.why-item { padding: .45rem 0 .5rem; border-bottom: 1px solid var(--line); }
+.why-item:last-child { border-bottom: 0; }
+.why-item.left .why-text { color: var(--muted); }
+.why-label { display: flex; align-items: baseline; gap: .5rem; font-weight: 600; font-size: 12px; }
+.why-how { margin-left: auto; padding: 0; border: 0; background: none; font: inherit; font-weight: 400; font-size: 11.5px;
+  color: var(--muted); cursor: pointer; text-decoration: underline; }
+.why-how:hover { color: var(--accent); }
+.why-text { margin-top: .15rem; }
+.why-acts { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .35rem; }
+.why-left { margin-top: .4rem; }
+.why-left > summary { cursor: pointer; color: var(--muted); font-size: 12px; padding: .2rem 0; }
+#viewer-why { width: 380px; flex: none; overflow-y: auto; padding: .8rem 1rem; background: #17191d; border-left: 1px solid #2f343c; }
+#viewer-why .why, #viewer-why .why-text { color: #e8e8e8; }
+#viewer-why .why-item { border-color: #2f343c; }
+#viewer-why .why-item.left .why-text, #viewer-why .why-head, #viewer-why .why-wait, #viewer-why .why-left > summary { color: #9aa0aa; }
+
+/* "How Photo Focus decides" */
+#help { position: fixed; inset: 0; z-index: 60; background: #0008; display: flex; justify-content: center; align-items: flex-start; padding: 4vh 1rem; }
+.help-box { width: min(760px, 100%); max-height: 92vh; display: flex; flex-direction: column; background: var(--panel); color: var(--text);
+  border-radius: 12px; box-shadow: 0 10px 40px #0006; overflow: hidden; }
+.help-top { display: flex; align-items: center; gap: .8rem; padding: .7rem 1.2rem; border-bottom: 1px solid var(--line); }
+.help-body { overflow-y: auto; padding: 1rem 1.4rem 1.6rem; user-select: text; }
+.help-body h1 { margin-bottom: .3rem; }
+.help-body section { margin-top: 1.1rem; padding: .2rem .8rem; border-left: 3px solid transparent; border-radius: 4px; }
+.help-body section.on { border-left-color: var(--accent); background: var(--hover); }
+.help-body p { margin: .4rem 0; }
+
+/* "What I did" after a scan or auto adjust; and a grid narrowed to the photos of one of its lines */
+.what-did .did-line { display: flex; align-items: center; gap: .8rem; padding: .2rem 0; }
+.what-did .did-line.sub { padding-left: 1.4rem; color: var(--muted); }
+.only-bar { display: flex; align-items: center; gap: .8rem; padding: .5rem .8rem; margin-bottom: .7rem;
+  background: var(--panel); border: 1px solid var(--accent); border-radius: 8px; }

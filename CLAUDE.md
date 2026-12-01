@@ -71,7 +71,9 @@ anything on the RawTherapee route.
   core. `fix.py` writes the corrected copies and decides how each RAW becomes
   a picture; `rawengine.py` drives RawTherapee; `adjust.py` holds the hand
   adjustments (8-bit and 16-bit); `auto.py` is auto adjust; `level.py`
-  leveling; `upload.py` and friends the Upload tab.
+  leveling; `upload.py` and friends the Upload tab. `explain.py` turns the
+  reasons each stage records (table `reasons`) into the sentences of the Why
+  panel, the summaries, the hover text and `WHY.txt`: wording goes there.
 - `app/`: `main.js` (Electron, starts the engine), `renderer/app.js` (the whole
   page, plain JavaScript, no framework), `renderer/style.css`, `setup.js`,
   `build.js` (installer), `release.js` (version, build, GitHub release).
@@ -156,9 +158,8 @@ Open work, in PLAN.md's order (photo quality first):
 5. Smaller items: C tests in the repo (the scripts in `dev/` are the start),
    F iPhone HDR, H side-by-side compare with zoom, I blank frames grouped as
    duplicates, J two windows on one folder, O looser matching on request,
-   speed of the camera-JPEG route (two exiftool calls a photo), writing
-   corrected copies on several cores (still one photo at a time).
+   speed of the camera-JPEG route (two exiftool calls a photo).
 6. Shipping gaps: code signing, macOS and Linux never run, Google Photos and
    S3 uploads only ever exercised against stand-in servers, import tested with
    a simulated card only, the README still calls Upload "planned" in its
-   table, the details panel is missing from the Edit tab.
+   table.

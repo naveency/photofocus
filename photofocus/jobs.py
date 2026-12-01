@@ -68,36 +68,43 @@ def _scan(job: Job, conn, root: Path, opts: dict) -> dict:
             f"{c['removed']} gone)")
     metadata.extract(conn, root, progress=job.begin("Reading dates and camera details"))
     hashing.hash_all(conn, root, progress=job.begin("Looking for exact copies"))
-    g = grouping.rebuild_exact(conn)
-    job.say(f"{g['groups']} groups of exact copies, {_human(g['reclaimable_bytes'])} in the copies")
+    grouping.rebuild_exact(conn)
     perceptual.compute(conn, root, progress=job.begin("Comparing how photos look"))
     job.begin("Grouping similar shots")
     neardup.rebuild_near(conn)
     settings.extract(conn, root, progress=job.begin("Reading camera settings"))
-    st = pick.run(conn, root, progress=job.begin("Choosing the best shot in each group"))
-    if st["groups_in"]:
-        job.say(f"{st['groups_out']} groups of similar shots: {st['kept']} files kept, "
-                f"{st['moves']} marked as duplicates")
-    _cull(job, conn, root)
+    pick.run(conn, root, progress=job.begin("Choosing the best shot in each group"))
+    _cull(job, conn, root, quiet=True)   # what was found is said below, in words
     kept = overrides.reapply(conn)
     if kept:
         job.say(f"{kept} of your own picks kept as they were")
+    _tell(job, conn, "scan")
     return {"files": c["total"]}
 
 
-def _cull(job: Job, conn, root: Path) -> None:
+def _tell(job: Job, conn, what: str, root: Path | None = None) -> None:
+    """Say in plain words what was done (the main lines of explain's summary)."""
+    from photofocus import explain
+
+    lines = explain.auto_summary(conn, root) if what == "auto" else explain.scan_summary(conn)
+    for line in lines:
+        if not line.get("sub"):
+            job.say(line["text"])
+
+
+def _cull(job: Job, conn, root: Path, quiet: bool = False) -> None:
     from photofocus import cull
 
     from photofocus import scenes
 
     found = cull.rebuild(conn, root, progress=job.begin("Looking for blurry, blank and accidental shots"))
-    if found:
+    if found and not quiet:
         names = {"blurry": "blurry", "dark": "nearly black", "bright": "blown out", "blank": "blank",
                  "screenshot": "screenshots", "short": "very short videos"}
         job.say("Worth a second look: " + ", ".join(f"{n} {names[k]}" for k, n in found.items()))
     # after cull: it uses the colour figures measured there
     sc = scenes.rebuild(conn, root, progress=job.begin("Choosing the best shot of each scene"))
-    if sc["groups"]:
+    if sc["groups"] and not quiet:
         job.say(f"{sc['groups']} groups of shots of the same scene ({sc['files']} files), "
                 + (f"{sc['moves']} set aside" if sc["moves"] else "nothing set aside"))
 
@@ -257,9 +264,9 @@ def _auto(job: Job, conn, root: Path, opts: dict) -> dict:
     settings.extract(conn, root, progress=job.begin("Reading camera settings"))
     st = auto.run(conn, root, progress=job.begin("Adjusting photos"))
     fix.forget(root)
-    job.say(f"{st['photos']} photos: {st['changed']} adjusted ({st['levelled']} of them levelled), "
-            f"{st['unchanged']} needed nothing, {st['by_hand']} adjusted by you left alone"
-            + (f", {st['failed']} could not be read" if st["failed"] else ""))
+    job.say(f"{st['changed']} of {st['photos']} photos adjusted, {st['unchanged']} needed nothing"
+            + (f", {st['by_hand']} you had adjusted yourself left alone" if st["by_hand"] else "")
+            + (f", {st['failed']} could not be read" if st["failed"] else "") + ". The Edit tab says what was done to each and why.")
     return st
 
 

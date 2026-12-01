@@ -182,9 +182,18 @@ def _people_lean(leans: np.ndarray, weights: np.ndarray, within: float) -> float
 def suggest(im: Image.Image) -> float | None:
     """The `angle` that would level this picture, or None when there is nothing
     clear enough to go by (or it is level already)."""
+    return suggest_why(im)[0]
+
+
+def suggest_why(im: Image.Image) -> tuple[float | None, str]:
+    """(`angle` or None, what it was judged by): "upright" (lines that stand,
+    such as walls and door frames), "level" (lines that lie across, such as a
+    horizon or a table edge), "both", "people" (the people standing in it,
+    alone or backing a weak reading of the lines), or, with no angle, "level_already" (it
+    leans by less than is worth turning) or "nothing" (nothing clear enough)."""
     rows, edge, width = _lines(im)
     if not len(rows):
-        return None
+        return None, "nothing"
     dx, dy = rows[:, 2] - rows[:, 0], rows[:, 3] - rows[:, 1]
     length = np.hypot(dx, dy)
     deg = (np.degrees(np.arctan2(dy, dx)) + 90.0) % 180.0 - 90.0   # -90 .. 90, 0 = level; image y runs downwards
@@ -197,10 +206,12 @@ def suggest(im: Image.Image) -> float | None:
     lying = _level_lean(deg[flat], length[flat], edge)
     if standing is not None and lying is not None and abs(standing - lying) <= 1.0:
         lean = (standing * length[tall].sum() + lying * length[flat].sum()) / (length[tall].sum() + length[flat].sum())
+        basis = "both"
     elif standing is not None:
         # Where the two disagree, what stands is believed: a line lying across
         # the picture also leans whenever it is seen from one side.
         lean = standing
+        basis = "upright"
     else:
         # The lines alone do not settle it. The people standing in the picture
         # should come out upright too, and they are asked next: a reading of
@@ -211,17 +222,19 @@ def suggest(im: Image.Image) -> float | None:
         weak = _upright_lean(upright_lean, length[tall], across, edge, agree=_AGREE_BACKED, least=1.0)
         backed = lambda v: v is not None and people is not None and abs(v - people) <= _PEOPLE_AGREE
         if backed(weak):
-            lean = weak
+            lean, basis = weak, "people"
         elif backed(lying):
-            lean = lying
+            lean, basis = lying, "people"
         elif alone is not None and weak is None and lying is None and abs(alone) >= _PEOPLE_ALONE:
-            lean = round(alone * 2.0) / 2.0      # nothing but the people to go by
+            lean, basis = round(alone * 2.0) / 2.0, "people"      # nothing but the people to go by
         elif people is None and lying is not None and length[flat].sum() >= length[tall].sum():
-            lean = lying
+            lean, basis = lying, "level"
         else:
-            return None
+            return None, "nothing"
     # A line that leans clockwise on screen is levelled by turning the other way.
     angle = round(-lean, 1)
-    if abs(angle) < _MIN_TURN or abs(angle) > MAX_ANGLE:
-        return None
-    return angle
+    if abs(angle) < _MIN_TURN:
+        return None, "level_already"
+    if abs(angle) > MAX_ANGLE:
+        return None, "nothing"
+    return angle, basis

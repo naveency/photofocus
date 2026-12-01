@@ -19,6 +19,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 
+from photofocus import explain
 from photofocus.bktree import BKTree, hamming
 from photofocus.grouping import _keeper_sort_key
 
@@ -189,12 +190,26 @@ def _emit(conn, kind, reason, role_map, members):
         )
 
 
+def _name(m) -> str:
+    return m["rel_path"].rsplit("/", 1)[-1]
+
+
+def _record_copies(conn, members, keeper, what: str) -> None:
+    """Why the largest of some copies of one picture (or video) is kept."""
+    mp = lambda m: round(m["res"] / 1e6, 1) if m["res"] else None   # noqa: E731
+    for m in members:
+        if m["id"] == keeper["id"]:
+            explain.record(conn, m["id"], "near", f"{what}_keep")
+        else:
+            explain.record(conn, m["id"], "near", f"{what}_copy", keeper=_name(keeper),
+                           mp=mp(m), keeper_mp=mp(keeper))
+
+
 def _rule_photo_component(conn, members):
     pcoh, dcoh = _cohesions(members)
     # "Same frame" only when BOTH hashes agree tightly — a single noisy hash must
     # not trigger an auto-move. Anything looser is deferred to the AI stage.
     identical = pcoh <= T_IDENTICAL and dcoh <= T_IDENTICAL
-    spread = f"pHash {pcoh}, dHash {dcoh}"
     raws = [m for m in members if m["kind"] == "raw"]
     nonraws = [m for m in members if m["kind"] != "raw"]
     ids = [m["id"] for m in members]
@@ -212,37 +227,44 @@ def _rule_photo_component(conn, members):
         policy = RAW_JPEG_POLICY
         if policy == "keep_both":
             roles = {i: "keep_both" for i in ids}
-            _emit(conn, "raw_jpeg", "RAW + JPEG of the same shot (keep both)", roles, members)
+            for i in ids:
+                explain.record(conn, i, "near", "raw_jpeg")
+            _emit(conn, "raw_jpeg", explain.group_line("raw_jpeg", {}), roles, members)
             return
         if policy in ("keep_raw", "keep_jpeg"):
             prefer = raws if policy == "keep_raw" else nonraws
             if len(prefer) == 1:
                 keeper = prefer[0]
                 roles = {i: ("keeper" if i == keeper["id"] else "move") for i in ids}
-                _emit(conn, "raw_jpeg", f"RAW + JPEG of the same shot ({policy})", roles, members)
+                keep = "RAW" if policy == "keep_raw" else "JPEG"
+                for i in ids:
+                    explain.record(conn, i, "near", "raw_jpeg_policy", keep=keep)
+                _emit(conn, "raw_jpeg", explain.group_line("raw_jpeg_policy", {"keep": keep}), roles, members)
                 return
         # multiple masters / fall-through -> let the AI stage decide
         roles = {i: "undecided" for i in ids}
-        _emit(conn, "raw_jpeg", "RAW + JPEG, ambiguous - deferred to AI", roles, members)
+        _emit(conn, "raw_jpeg", explain.group_line("undecided", {}), roles, members)
         return
 
     # Same frame at different size/quality, all the same rawness -> auto keeper.
     if identical and not raws and resized_copies:
         keeper = _best(members)
         roles = {i: ("keeper" if i == keeper["id"] else "move") for i in ids}
-        _emit(conn, "near", f"same image, different size/quality ({spread})", roles, members)
+        _record_copies(conn, members, keeper, "resized")
+        _emit(conn, "near", explain.group_line("resized", {"keeper": _name(keeper)}), roles, members)
         return
 
     # Genuine burst or otherwise ambiguous -> defer to the pick (or AI) stage.
     roles = {i: "undecided" for i in ids}
-    _emit(conn, "near", f"visually similar - deferred to AI ({spread})", roles, members)
+    _emit(conn, "near", explain.group_line("undecided", {}), roles, members)
 
 
 def _rule_video_component(conn, members):
     keeper = _best(members)
     ids = [m["id"] for m in members]
     roles = {i: ("keeper" if i == keeper["id"] else "move") for i in ids}
-    _emit(conn, "near", "near-identical video", roles, members)
+    _record_copies(conn, members, keeper, "video")
+    _emit(conn, "near", explain.group_line("video", {"keeper": _name(keeper)}), roles, members)
 
 
 LIVE_MAX_DURATION = 6.0  # seconds; a Live Photo clip is about 3
@@ -293,6 +315,7 @@ def attach_companions(conn) -> int:
 def rebuild_near(conn) -> dict:
     """Recompute all 'near' / 'raw_jpeg' groups. Returns counts."""
     conn.execute("DELETE FROM groups WHERE kind IN ('near','raw_jpeg')")
+    explain.forget(conn, "near")
 
     items = _load_candidates(conn)
     photos = [it for it in items if it["kind"] in ("image", "raw")]

@@ -41,12 +41,25 @@ def _keeper_sort_key(rel_path: str):
     )
 
 
+def _why_not(rel_path: str, keeper: str) -> str:
+    """The first point of `_keeper_sort_key` on which a copy lost to the kept
+    one: backup (folder), copy_name, deeper, longer, or order."""
+    a, b = _keeper_sort_key(rel_path), _keeper_sort_key(keeper)
+    for why, x, y in zip(("backup", "copy_name", "deeper", "longer"), a, b):
+        if x != y:
+            return why
+    return "order"
+
+
 def rebuild_exact(conn) -> dict:
     """Recompute all 'exact' groups from current sha256 values. Returns counts."""
+    from photofocus import explain
+
     # Drop prior exact groups so the result reflects the current manifest.
     conn.execute(
         "DELETE FROM groups WHERE kind='exact'"
     )  # group_members cascade via FK
+    explain.forget(conn, "exact")
 
     dup_hashes = conn.execute(
         "SELECT sha256 FROM files WHERE sha256 IS NOT NULL "
@@ -61,14 +74,19 @@ def rebuild_exact(conn) -> dict:
             "SELECT id, rel_path, size FROM files WHERE sha256=?", (hrow["sha256"],)
         ).fetchall()
         keeper = min(members, key=lambda m: _keeper_sort_key(m["rel_path"]))
+        kname = keeper["rel_path"].rsplit("/", 1)[-1]
 
         cur = conn.execute(
             "INSERT INTO groups (kind, reason) VALUES ('exact', ?)",
-            (f"identical bytes (sha256 {hrow['sha256'][:12]})",),
+            (explain.group_line("exact", {"copies": len(members), "keeper": kname}),),
         )
         gid = cur.lastrowid
         for m in members:
             role = "keeper" if m["id"] == keeper["id"] else "move"
+            if role == "keeper":
+                explain.record(conn, m["id"], "exact", "keep", copies=len(members))
+            else:
+                explain.record(conn, m["id"], "exact", "copy", keeper=kname, why=_why_not(m["rel_path"], keeper["rel_path"]))
             conn.execute(
                 "INSERT INTO group_members (group_id, file_id, role, score) "
                 "VALUES (?, ?, ?, NULL)",

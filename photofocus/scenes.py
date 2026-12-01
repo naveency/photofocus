@@ -38,7 +38,7 @@ from datetime import datetime
 
 import numpy as np
 
-from photofocus import db, pick
+from photofocus import db, explain, pick
 
 # level: (overlap with the previous shot, overlap with the first, seconds between shots)
 LEVELS = {
@@ -85,12 +85,6 @@ def _overlap(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.minimum(a, b).sum())
 
 
-def _span(seconds: float) -> str:
-    if seconds < 90:
-        return f"{max(1, round(seconds))} seconds"
-    return f"{round(seconds / 60)} minutes"
-
-
 def _by_people(shots: list[dict]) -> list[list[dict]]:
     """The shots of a run, in order, split where the people in them change."""
     parts: list[list[dict]] = []
@@ -109,6 +103,7 @@ def rebuild(conn, root=None, progress=None) -> dict:
     takes the time; without it a shot nobody has looked at is judged by its
     sharpness alone."""
     conn.execute("DELETE FROM groups WHERE kind='scene'")
+    explain.forget(conn, "scene")
     level = chosen(conn)
     if level == "off":
         conn.commit()
@@ -175,12 +170,9 @@ def rebuild(conn, root=None, progress=None) -> dict:
                 continue
             if set.intersection(*(together.get(m["id"], set()) for s in shots for m in s["files"])):
                 continue   # one shot: a RAW and its JPEG
-            best, why = pick._choose(shots)
-            why = why.split(": ", 1)[1]   # "IMG_1 (eyes open on 3 of 3 faces)"
-            span = _span((shots[-1]["t"] or 0) - (shots[0]["t"] or 0))
-            reason = (f"Same scene: {len(shots)} shots taken within {span} that look alike. "
-                      + (f"Kept the best, {why}; the others are set aside." if set_aside
-                         else f"Suggested best: {why}. Nothing is set aside for you."))
+            best, facts = pick._choose(shots)
+            reason = explain.group_line("scene", facts | {"set_aside": set_aside})
+            pick._record(conn, "scene", shots, best, facts, set_aside=set_aside)
             gid = conn.execute("INSERT INTO groups (kind, reason) VALUES ('scene', ?)", (reason,)).lastrowid
             for s in shots:
                 role = "move" if set_aside and s is not best else "keeper"

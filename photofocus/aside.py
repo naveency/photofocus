@@ -19,7 +19,7 @@ from photofocus.db import DB_DIRNAME
 def listing(conn, root: Path) -> list[dict]:
     """Every file still set aside that a move put there, newest move first."""
     out = []
-    for r in conn.execute("SELECT id, from_path, to_path, applied_at FROM moves "
+    for r in conn.execute("SELECT id, from_path, to_path, applied_at, why FROM moves "
                           "ORDER BY applied_at DESC, from_path"):
         p = root / r["to_path"]
         if not p.is_file():
@@ -29,7 +29,8 @@ def listing(conn, root: Path) -> list[dict]:
                     "folder": "rejected" if r["to_path"].startswith(media.REJECTED_DIRNAME + "/") else "dupes",
                     "from": r["from_path"], "size": p.stat().st_size, "moved_at": r["applied_at"],
                     "kind": media.kind_for_ext(p.suffix.lower()) or "image",
-                    "blocked": (root / r["from_path"]).exists()})
+                    "blocked": (root / r["from_path"]).exists(),
+                    "why": r["why"]})
     return out
 
 
@@ -103,4 +104,6 @@ def restore(conn, root: Path, move_ids: list[int], progress=None) -> dict:
                 back.append(r["from_path"])
         if progress:
             progress(i, len(move_ids))
+    from photofocus import explain
+    explain.write_why_files(conn, root)
     return {"restored": back, "skipped": skipped}

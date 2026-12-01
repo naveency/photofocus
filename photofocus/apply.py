@@ -34,6 +34,8 @@ def undecided_count(conn) -> int:
 
 
 def apply(conn, root: Path, progress=None) -> dict:
+    from photofocus import explain
+
     todo = plan(conn, root)
     batch = time.time()
     moved = skipped = rejected = 0
@@ -43,16 +45,18 @@ def apply(conn, root: Path, progress=None) -> dict:
             skipped += 1  # never overwrite something already set aside
         else:
             dst.parent.mkdir(parents=True, exist_ok=True)
+            why = explain.aside_line(conn, m["id"])   # before the move: the index forgets it later
             src.rename(dst)
             conn.execute(
-                "INSERT INTO moves (file_id, from_path, to_path, applied_at) VALUES (?,?,?,?)",
-                (m["id"], m["rel_path"], m["to"], batch),
+                "INSERT INTO moves (file_id, from_path, to_path, applied_at, why) VALUES (?,?,?,?,?)",
+                (m["id"], m["rel_path"], m["to"], batch, why),
             )
             conn.commit()  # per file, so an interrupted run is still undoable
             moved += 1
             rejected += m["by_hand"]
         if progress:
             progress(i, len(todo))
+    explain.write_why_files(conn, root)
     return {"moved": moved, "skipped": skipped, "bytes": sum(m["size"] for m in todo),
             "rejected": rejected, "dupes": moved - rejected}
 
@@ -78,4 +82,6 @@ def undo(conn, root: Path, progress=None) -> dict:
             restored += 1
         if progress:
             progress(i, len(rows))
+    from photofocus import explain
+    explain.write_why_files(conn, root)
     return {"restored": restored, "skipped": skipped}

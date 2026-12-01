@@ -23,10 +23,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from photofocus import ACRONYM, __version__, runtime
+from photofocus import ACRONYM, __version__, parallel, runtime
 
 TOKEN = os.environ.get("PHOTOFOCUS_TOKEN") or secrets.token_urlsafe(24)
-_render_slots = threading.Semaphore(3)   # image rendering is CPU heavy
+# Pictures rendered at once for the Edit grid and the editor: CPU heavy, so as
+# many as this computer has cores to spare for (parallel.workers), up to 6.
+_render_slots = threading.Semaphore(max(2, parallel.workers(limit=6)))
 _library_lock = threading.Lock()
 
 
@@ -467,8 +469,38 @@ def api_summary(q, body):
         conn.close()
 
 
+def api_why(q, body):
+    """Everything decided about one photo, in sentences, each with what its
+    button does (explain.for_file). Works out the colour and RAW source the
+    way the editor does, so the first photo of a scene can take a moment."""
+    from photofocus import explain
+
+    root = _root(q.get("root"))
+    conn = _connect(root)
+    try:
+        with _render_slots:
+            return explain.for_file(conn, root, int(q.get("id") or 0), live=q.get("live") != "0")
+    finally:
+        conn.close()
+
+
+def api_explain(q, body):
+    """What the scan, or auto adjust, did to the folder: lines that each name
+    the photos they are about."""
+    from photofocus import explain
+
+    root = _root(q.get("root"))
+    conn = _connect(root)
+    try:
+        if q.get("what") == "auto":
+            return {"lines": explain.auto_summary(conn, root)}
+        return {"lines": explain.scan_summary(conn)}
+    finally:
+        conn.close()
+
+
 def api_groups(q, body):
-    from photofocus import report
+    from photofocus import explain, report
 
     root = _root(q.get("root"))
     conn = _connect(root)
@@ -482,6 +514,7 @@ def api_groups(q, body):
             for m in g["members"]:
                 m["by_hand"] = m["file_id"] in by_hand
                 m["moved"] = m["rel_path"] in moved
+                m["why"] = explain.short(conn, m["file_id"])   # shown on hovering over it
             g["members"].sort(key=lambda m: (m["file_kind"] == "video", m["capture_time"] or "",
                                              m["rel_path"]))
             g["sort"] = min(order.get(m["role"], 3) for m in g["members"])
@@ -585,7 +618,7 @@ def api_all(q, body):
                         "capture_time": None, "camera": None, "iso": None,
                         "where": a["folder"],   # "dupes" or "rejected"
                         "grouped": True, "look": None, "by_hand": False, "adjusted": False,
-                        "copy": None, "blocked": a["blocked"]})
+                        "copy": None, "blocked": a["blocked"], "why": a["why"]})
         return {"photos": out}
     finally:
         conn.close()
@@ -715,7 +748,7 @@ def api_job_cancel(q, body):
     return job.view()
 
 
-GET = {"/api/raw": api_raw, "/api/level": api_level, "/api/auto": api_auto, "/api/destinations": api_destinations, "/api/aside": api_aside, "/api/info": api_info, "/api/all": api_all, "/api/import/plan": api_import_plan, "/api/status": api_status, "/api/library": api_library, "/api/summary": api_summary,
+GET = {"/api/why": api_why, "/api/explain": api_explain, "/api/raw": api_raw, "/api/level": api_level, "/api/auto": api_auto, "/api/destinations": api_destinations, "/api/aside": api_aside, "/api/info": api_info, "/api/all": api_all, "/api/import/plan": api_import_plan, "/api/status": api_status, "/api/library": api_library, "/api/summary": api_summary,
        "/api/groups": api_groups, "/api/photos": api_photos, "/api/job": api_job,
        "/api/organise/plan": api_organise_plan, "/api/across": api_across}
 POST = {"/api/source": api_source, "/api/destinations/save": api_destination_save, "/api/destinations/remove": api_destination_remove,

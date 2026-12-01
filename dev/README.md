@@ -25,6 +25,8 @@ CLAUDE.md).
 | `engine_e2e.py <scratch>` | The RawTherapee route on four photos from `raw16`: automatic and per-photo source, copies redone when a photo crosses a threshold, 16-bit TIFF export, the refusal to export into the photo folder. |
 | `engine_measure.py <scratch>` | Converts all of `raw16` as the app does and prints, against the camera's own JPEG: whole-frame brightness, centre and corner, noise in flat areas, edge sharpness, the corner gain fitted, seconds. |
 | `banding.py <scratch>` | Counts unused levels after a strong contrast change, adjusting at 8 bits against 16. |
+| `explain_print.py <folder>` | Scans a copy (`--auto` also auto adjusts, `--source auto` sets the RAW source) and prints every sentence the app would show: group lines, the two summaries, each photo's Why panel. For reading the wording of many photos at once. |
+| `why_steps.py <scratch>` | Writes `<scratch>\why_steps.json`, which drives the app through the Why panel, the summaries, hover text and `WHY.txt` on `<scratch>\set16` (a copy of `raw16`). |
 | `app_steps.py <scratch>` | Writes `<scratch>\steps.json`, which drives the desktop app through scan, RAW source, editor, writing copies and TIFF export on `<scratch>\set16c` (a copy of `raw16`). See "Driving the app" in CLAUDE.md. |
 
 Figures these produced are recorded in PLAN.md next to the feature they belong to.

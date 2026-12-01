@@ -46,6 +46,9 @@ const S = {
   allSel: new Set(),   // file ids ticked there
   info: false,         // the Details panel beside a large photo: open or closed
   infoGroups: new Set(),   // which of its groups are open
+  whyOpen: true,       // the Why panel beside a large photo in the Review viewer
+  allIds: null,        // All photos narrowed to some photos: { ids, label } (from a summary line)
+  editIds: null,       // the same for the Edit tab's grid
 };
 
 async function api(path, body) {
@@ -93,6 +96,11 @@ function ask({ title, body, ok, danger, info, wide }) {
     $('modal-cancel').onclick = () => done(false);
     (info ? $('modal-ok') : $('modal-cancel')).focus();
   });
+}
+
+/** Close the dialog that is open, as its Cancel (or only) button would. */
+function closeModal() {
+  if (!$('modal').hidden) ($('modal-cancel').hidden ? $('modal-ok') : $('modal-cancel')).click();
 }
 
 function showAbout() {
@@ -201,6 +209,143 @@ function infoSection(target) {
   d.addEventListener('toggle', () => { S.info = d.open; if (d.open && !box.dataset.key) fillInfo(box, target); });
   if (S.info) fillInfo(box, target);
   return d;
+}
+
+// ---------------------------------------------------------------- why
+// What the app decided about one photo and why, in sentences with the figures
+// behind them (worded by the engine, explain.py), each next to the button that
+// undoes or changes it. `ctx` says how the buttons act where the panel is:
+//   set(key, value)  the editor sets a slider right there
+//   source(to)       the editor gives the photo its own RAW source ('' = the folder's)
+//   role(role)       the Review viewer keeps or sets aside through its own buttons
+//   leave()          close the box or viewer the panel is in, before going elsewhere
+// Without set/source, those lines offer to open the photo in the editor.
+function whyBox(fileId, ctx) {
+  ctx = ctx || {};
+  const box = h('div', { class: 'why' }, h('p', { class: 'why-wait' }, 'Working out what was decided…'));
+  box.reload = () => fillWhy(box, fileId, ctx);
+  box.reload();
+  return box;
+}
+
+async function setRoleOf(fileId, role) {
+  if (busy()) { toast('Wait for the current job to finish, or stop it.'); return false; }
+  try { await api('/api/role', { root: S.root, file_ids: [fileId], role }); } catch (e) { toast(e.message); return false; }
+  toast(role === 'move' ? 'Marked to set aside. "Move aside" on the Overview moves it.' : 'Marked as kept.');
+  S.groups = S.all = S.photos = null;
+  S.editing = null;
+  return true;
+}
+
+function fillWhy(box, fileId, ctx) {
+  const key = `${S.root}|${fileId}|${Math.random()}`;
+  box.dataset.key = key;
+  api(`/api/why?${query({ root: S.root, id: fileId })}`).then((w) => {
+    if (box.dataset.key !== key) return;   // another photo, or reloaded since
+    const leave = () => { if (ctx.leave) ctx.leave(); };
+    const button = (label, title, onclick) => h('button', { class: 'btn small', title, onclick }, label);
+    const actsOf = (it) => (it.act || []).map((a) => {
+      if (a.do === 'keep' || a.do === 'aside') {
+        const role = a.do === 'keep' ? 'keeper' : 'move';
+        return button(a.do === 'keep' ? 'Keep this' : 'Set aside', '', async () => {
+          if (ctx.role) { ctx.role(role); return; }
+          if (await setRoleOf(fileId, role)) { box.reload(); refresh(); }
+        });
+      }
+      if (a.do === 'auto_pick') {
+        return button('Back to automatic', 'Forget your pick and let the app choose again', () => {
+          leave(); startJob('repick', { file_ids: [fileId] });
+        });
+      }
+      if (a.do === 'set') {
+        if (!ctx.set) return button('Change in Edit', 'Open this photo in the editor', () => { leave(); openInEditor(fileId); });
+        const label = a.key === 'amount' ? (a.to === 0 ? 'Turn off' : 'Back to full') : 'Undo';
+        return button(label, `Set ${a.key} back to what it was before`, () => ctx.set(a.key, a.to));
+      }
+      if (a.do === 'source') {
+        if (!ctx.source) return button('Change in Edit', 'Open this photo in the editor', () => { leave(); openInEditor(fileId); });
+        return button(a.to === 'camera' ? 'Use the camera\'s picture' : 'As the folder',
+          a.to === 'camera' ? 'Quicker; the sensor data is not used for this photo' : 'Let the folder\'s choice decide again',
+          () => ctx.source(a.to));
+      }
+      return null;
+    }).filter(Boolean);
+    const row = (it) => h('div', { class: `why-item${it.did ? '' : ' left'}` },
+      h('div', { class: 'why-label' }, it.label,
+        h('button', { class: 'why-how', title: 'How Photo Focus decides this', onclick: () => showHelp(it.help) }, 'How is this decided?')),
+      h('div', { class: 'why-text' }, it.text),
+      actsOf(it).length ? h('div', { class: 'why-acts' }, actsOf(it)) : null);
+    const did = w.items.filter((i) => i.did), left = w.items.filter((i) => !i.did);
+    box.replaceChildren(...[
+      !w.known ? h('p', { class: 'why-wait' }, 'This file is not in the index (scan the folder again).') : null,
+      ...did.map(row),
+      w.known && !did.length ? h('p', { class: 'why-wait' }, 'Nothing was changed in this photo.') : null,
+      left.length ? h('details', { class: 'why-left' }, h('summary', {}, `Looked at and left alone (${left.length})`), left.map(row)) : null,
+    ].filter(Boolean));
+  }).catch((e) => { if (box.dataset.key === key) box.replaceChildren(h('p', { class: 'why-wait' }, e.message)); });
+}
+
+// "How Photo Focus decides": the rules behind every sentence of the Why panel,
+// in plain words, one section per kind of decision. The panel's "How is this
+// decided?" opens it at its section.
+const HELP = [
+  ['scale', 'How figures are given', [
+    'Brightness is given from 0 (black) to 100 (white). A face at 40 is well lit; a typical spot in a normal picture is somewhere between 30 and 66.',
+    'A share of the picture is given as "a third", "a fifth" or "3 in 100 parts".',
+    'Exposure is in stops, as on a camera: +0.3 is a third of a stop brighter, +1 twice as bright.',
+    'Contrast, highlights and shadows are given as on the sliders in Edit: -45 means the Highlights slider at -45.']],
+  ['picks', 'Duplicates, and which shot is kept', [
+    'Exact copies are files with the same bytes. The copy with the plainest name and place is kept: not in a folder called backup or copy, no "(1)" or "copy" in the name, the shallowest folder, the shortest name.',
+    'The same picture at another size or quality: the largest is kept.',
+    'Bursts and retakes: shots that look alike, taken by one camera within 4 seconds, or within 12 seconds when the same number of people is in them.',
+    'In each group the best shot is chosen in this order. First, a frame much darker than the brightest one (under 70 % of its brightness, a flash that did not fire) is passed over. Then the frame with the fewest closed eyes wins; a face missing from a frame counts as half a closed pair of eyes, a face whose eyes cannot be read as a quarter. Then the sharpest faces (the sharpest picture when there are no faces), then the largest file, then the first.',
+    'The others are marked "Set aside". Nothing moves until you press "Move aside", and every pick can be changed on the Review tab or in the Why panel.']],
+  ['scenes', 'Same-scene groups', [
+    'Different shots of the same subject taken moments apart: one camera, each shot within 45 seconds of the one before (120 with "wide"), similar colours, and the same number of people. Someone joining or leaving starts a new group.',
+    'The best shot is suggested the same way as for duplicates. Unless you choose "keep only the best" on the Review tab, all of them are kept: they are different pictures, not copies.']],
+  ['flags', 'Worth a second look', [
+    'Blurry: less than a fifth of the sharpness of a typical photo in the same folder. A soft background or a plain wall can look the same, so look before setting it aside.',
+    'Nearly black: average brightness under 6 of 100, or nine tenths of it black. Blown out: more than 60 in 100 parts pure white. Blank: brightness hardly changes across the frame.',
+    'Screenshots: "screenshot" in the name, or a PNG with no camera recorded. Very short videos: under 1.5 seconds.',
+    'These are only suggestions. They are never set aside for you.']],
+  ['tone', 'Auto adjust: exposure, contrast, highlights, shadows', [
+    'Exposure. A picture whose typical spot is below 30 is brightened part of the way towards 40, by two thirds of a stop at most, and by half as much when lamps or windows in it are already white. When there are faces, it is brightened only if the faces are darker than 35, and never past 42. A picture above 66 with parts gone white is darkened, by half a stop at most, unless that would make the faces darker than 55. A change under a fifth of a stop is not made.',
+    'Contrast. When the darkest and brightest parts are less than 65 apart, contrast is added to close the gap, up to +30.',
+    'Highlights. When more than 8 in 100 parts of the picture have bright surroundings (above 80: a window, a white wall, a lamp, a screen), they are brought down, more the more of them there is, to -50 at most. Only when the brightest parts reach white: a light picture that never gets there would only turn grey.',
+    'Shadows. Lifted only for faces still darker than 40 after the exposure change, up to +50. Dark clothes and dark rooms are left dark.',
+    'Photos of one scene (one camera, under 90 seconds apart) share the middle value of their own values, so they match. The Why panel says when a photo got its scene\'s value rather than its own.',
+    'Every value is an ordinary slider in Edit. "Undo" beside a line puts that slider back; "Undo auto adjust" puts back every photo you have not changed since.']],
+  ['level', 'Leveling', [
+    'The angle is read from the long straight lines in the picture: lines that stand (walls, door frames, posts) count most, then lines across it (a horizon, a table edge). When the lines alone do not settle it, the people standing in the picture are asked too.',
+    'Turns up to 10 degrees either way; under 0.3 degrees is left alone. Turning trims the edges a little.']],
+  ['colour', 'Colour (white balance)', [
+    'The colour of the light is judged from the picture: from surfaces that look neutral, and from the scene as a whole.',
+    'When the camera was on automatic white balance, its choice is trusted and corrected only 60 % of the way. When it was set to a fixed setting (daylight, tungsten, a temperature), the setting is ignored and the picture judged afresh.',
+    'A JPEG, including the camera\'s own picture inside a RAW, can only be nudged: corrections are held back. Photos taken together share most of their correction, so a burst does not change colour from frame to frame.',
+    'The "White balance correction" slider in Edit sets how much of the correction is used; "Turn off" in the Why panel sets it to none.']],
+  ['raw', 'RAW: the camera\'s picture or the sensor data', [
+    'Every RAW holds a full-size picture made by the camera. Using it is quick and keeps the camera\'s colour and noise reduction.',
+    'Developing from the sensor data (RawTherapee) takes about 7 seconds a photo, and keeps detail a JPEG has lost. With "camera\'s picture, sensor data where needed", a photo is developed from the sensor data when its exposure is changed by half a stop or more, its red or blue by a fifth or more, or when it is darkened by a quarter stop, or its Highlights set to -30 or lower, while 1 in 100 parts or more of the camera\'s picture has gone pure white.',
+    'Each RAW can be given a source of its own in Edit.']],
+  ['aside', 'Set aside, _dupes and _rejected', [
+    'What the scan sets aside goes to _dupes, what you set aside yourself to _rejected, when you press "Move aside". Nothing is deleted.',
+    'Each of the two folders holds a WHY.txt listing every file in it and why it is there, so the reason is kept even outside the app. It is brought up to date when files are moved there or put back.']],
+];
+
+function showHelp(section) {
+  const box = $('help');
+  const body = h('div', { class: 'help-body' },
+    h('h1', {}, 'How Photo Focus decides'),
+    h('p', { class: 'muted' }, 'The rules behind what the app does to your photos. Your original files are never changed; everything here can be undone.'),
+    HELP.map(([id, title, paras]) => h('section', { id: `help-${id}`, class: section === id ? 'on' : '' },
+      h('h2', {}, title), paras.map((t) => h('p', {}, t)))));
+  box.replaceChildren(h('div', { class: 'help-box' },
+    h('div', { class: 'help-top' }, h('b', { class: 'grow' }, 'How Photo Focus decides'),
+      h('button', { class: 'btn small', onclick: () => { box.hidden = true; } }, 'Close (Esc)')),
+    body));
+  box.hidden = false;
+  const target = section && $(`help-${section}`);
+  if (target) target.scrollIntoView({ block: 'start' });
 }
 
 // A small video-camera mark in the corner of a thumbnail, so a video can be told
@@ -429,8 +574,8 @@ function setTab(tab) {
       api('/api/option', { root: S.root, key: 'reviewed', value: '1' }).catch(() => {});
     }
   }
-  if (tab === 'colour') S.photos = null;
-  if (tab === 'photos') S.all = null;
+  if (tab === 'colour') { S.photos = null; S.editIds = null; }
+  if (tab === 'photos') { S.all = null; S.allIds = null; }
   refresh();
 }
 
@@ -604,6 +749,29 @@ const STEP_HELP = {
   ],
 };
 
+// "What I did": what the scan, or auto adjust, did to the folder, in lines the
+// engine words (explain.py). Each line opens the photos it is about. The last
+// lines are shown at once while the new ones are fetched, so nothing jumps.
+const SUMMARY = {};
+function summaryCard(what, title, open) {
+  const body = h('div', {});
+  const card = h('div', { class: 'card what-did', hidden: true }, h('h2', {}, title), body);
+  const fill = (lines) => {
+    card.hidden = !lines.length;
+    body.replaceChildren(...lines.map((l) => h('div', { class: `did-line${l.sub ? ' sub' : ''}` },
+      h('span', { class: 'grow' }, l.text),
+      l.ids.length ? h('button', { class: 'btn small', onclick: () => open(l) },
+        l.ids.length === 1 ? 'Show it' : `Show ${l.ids.length}`) : null)));
+  };
+  const held = SUMMARY[what];
+  if (held && held.root === S.root) fill(held.lines);
+  const root = S.root;
+  api(`/api/explain?${query({ root, what })}`)
+    .then((d) => { SUMMARY[what] = { root, lines: d.lines }; if (S.root === root) fill(d.lines); })
+    .catch(() => {});
+  return card;
+}
+
 // Which step of the overview each kind of job belongs to.
 const JOB_STEP = { auto: 5, auto_undo: 5, scan: 1, import: 1, apply: 3, undo: 3, organise: 4, organise_undo: 4, fix: 5, upload: 6 };
 
@@ -717,7 +885,12 @@ function viewOverview(view) {
       : `Imported from ${li.source} on ${new Date(li.at * 1000).toLocaleString()}: all ${plural(li.files, 'file')} copied and checked against the card. The card can be formatted.`) : null;
   const banner = h('div', { class: `next-banner${next === 6 ? ' finished' : ''}` }, NEXT_TEXT[next]);
 
-  view.replaceChildren(...[tiles, imported, banner, steps].filter(Boolean));
+  const did = summaryCard('scan', 'What the scan did', (l) => {
+    setTab('photos');
+    S.allIds = { ids: l.ids, label: l.text };   // after setTab, which clears it
+    S.allFilter = 'all'; S.allType = 'all'; S.allSearch = ''; S.allCamera = '';
+  });
+  view.replaceChildren(...[tiles, imported, banner, did, steps].filter(Boolean));
   if (running) renderJob();   // fill in the step's progress line
 
   const st = s.settings;
@@ -932,8 +1105,9 @@ function viewPhotos(view) {
   const name = (p) => p.rel_path.split('/').pop();
   const cameras = [...new Set(S.all.map((p) => p.camera).filter(Boolean))].sort();
   const search = S.allSearch.trim().toLowerCase();
+  const only = S.allIds ? new Set(S.allIds.ids) : null;
   const narrowed = S.all.filter((p) => (!S.allCamera || p.camera === S.allCamera)
-    && (!search || p.rel_path.toLowerCase().includes(search)));
+    && (!search || p.rel_path.toLowerCase().includes(search)) && (!only || only.has(p.file_id)));
   // Two filters that work together: what has happened to a file (the first row)
   // and whether it is a photo or a video (the second). Each row's counts are
   // for the other row's current choice, so a count is what a click would show.
@@ -1023,12 +1197,18 @@ function viewPhotos(view) {
           ? h('video', { class: 'aside-large', controls: true, src: isAside(p) ? asideFileUrl(p.move_id) : fileUrl(p.file_id) })
           : h('img', { class: 'aside-large', alt: '', src: isAside(p) ? imgUrl('aside-view', p.move_id) : imgUrl('view', p.file_id) }),
         h('p', { class: 'muted small-text' }, facts),
+        isAside(p)
+          ? (p.why ? h('div', { class: 'why' }, h('div', { class: 'why-head' }, 'Why it was set aside'), h('div', { class: 'why-text' }, p.why)) : null)
+          : h('div', { class: 'why-fold' }, h('div', { class: 'why-head' }, 'Why'), whyBox(p.file_id, { leave: closeModal })),
         infoSection(isAside(p) ? { move: p.move_id } : { id: p.file_id })),
     }).then((yes) => { if (yes && kept) openInEditor(p.file_id); });
   };
 
   const grid = h('div', { class: 'grid' });
-  view.replaceChildren(chips, tools, selBar, grid);
+  const onlyBar = S.allIds ? h('div', { class: 'only-bar' },
+    h('span', { class: 'grow' }, h('b', {}, 'Showing only: '), S.allIds.label),
+    h('button', { class: 'btn small', onclick: () => { S.allIds = null; render(); } }, 'Show every photo')) : null;
+  view.replaceChildren(...[onlyBar, chips, tools, selBar, grid].filter(Boolean));
   if (!shown.length) { grid.append(h('p', { class: 'muted' }, 'No files match.')); return; }
   let next = 0;
   const sentinel = h('div', {});
@@ -1250,10 +1430,11 @@ function viewAside(view, bar, note, files, folder) {
           f.kind === 'video'
             ? h('video', { class: 'aside-large', controls: true, src: asideFileUrl(f.id) })
             : h('img', { class: 'aside-large', alt: '', src: imgUrl('aside-view', f.id) }),
+          f.why ? h('div', { class: 'why' }, h('div', { class: 'why-head' }, 'Why it was set aside'), h('div', { class: 'why-text' }, f.why)) : null,
           infoSection({ move: f.id })),
       }).then((yes) => { if (yes && !f.blocked) putBack([f], `Put ${f.name} back?`); });
     };
-    return h('div', { class: 'shot aside', onclick: open },
+    return h('div', { class: 'shot aside', onclick: open, title: f.why || '' },
       pic,
       playMark(f.kind === 'video'),
       h('div', { class: 'name', title: f.from }, f.from),
@@ -1314,7 +1495,7 @@ function photoEl(g, m, groups) {
   const pic = h('div', { class: 'pic', onclick: () => openViewer(groups, g, m) },
     h('img', { loading: 'lazy', src: imgUrl('thumb', m.file_id), alt: '' }), playMark(m.file_kind === 'video'));
   pic.firstChild.addEventListener('error', () => { pic.replaceChildren(h('div', { class: 'muted' }, 'no preview')); });
-  return h('div', { class: `photo ${m.role}` },
+  return h('div', { class: `photo ${m.role}`, title: m.why || '' },
     pic,
     h('div', { class: 'row' },
       h('span', { class: `tag ${m.role}` }, m.moved ? 'Moved aside' : ROLE_LABEL[m.role] || m.role),
@@ -1385,6 +1566,12 @@ function renderViewer() {
     h('span', { class: `tag ${m.role}` }, m.moved ? 'Moved aside' : ROLE_LABEL[m.role] || m.role),
     ` ${m.rel_path}${dims} · ${bytes(m.size)} `, eyesText(m) || '');
   $('viewer-keep').disabled = $('viewer-move').disabled = !!m.moved;
+  $('viewer-why-btn').classList.toggle('on', S.whyOpen);
+  $('viewer-why').hidden = !S.whyOpen || !!m.moved;
+  if (S.whyOpen && !m.moved) {
+    $('viewer-why').replaceChildren(h('div', { class: 'why-head' }, 'Why'),
+      whyBox(m.file_id, { role: (role) => viewerRole(role), leave: closeViewer }));
+  }
   $('viewer-info-btn').classList.toggle('on', S.info);
   $('viewer-info').hidden = !S.info;
   if (S.info) fillInfo($('viewer-info'), { id: m.file_id });
@@ -1399,6 +1586,11 @@ function renderViewer() {
   }));
   const sel = $('viewer-strip').children[V.mi];
   if (sel) sel.scrollIntoView({ block: 'nearest', inline: 'center' });
+}
+
+function toggleViewerWhy() {
+  S.whyOpen = !S.whyOpen;
+  renderViewer();
 }
 
 function toggleViewerInfo() {
@@ -1486,12 +1678,20 @@ function viewColour(view) {
     h('button', { class: 'btn primary', disabled: !S.photos.length || busy(), onclick: () => startJob('fix') },
       busy() && S.job.root === S.root && S.job.action === 'fix' ? 'Writing copies…' : 'Write corrected copies'));
   const grid = h('div', { class: 'grid' });
-  view.replaceChildren(bar, grid);
+  // What auto adjust did, while its values are on the photos; a line shows only its photos.
+  const did = undoable ? summaryCard('auto', 'What auto adjust did', (l) => { S.editIds = { ids: l.ids, label: l.text }; render(); }) : null;
+  const only = S.editIds ? new Set(S.editIds.ids) : null;
+  const onlyBar = only ? h('div', { class: 'only-bar' },
+    h('span', { class: 'grow' }, h('b', {}, 'Showing only: '), S.editIds.label),
+    h('button', { class: 'btn small', onclick: () => { S.editIds = null; render(); } }, 'Show every photo')) : null;
+  view.replaceChildren(...[bar, only ? null : did, onlyBar, grid].filter(Boolean));
+  // Indexes into S.photos (the editor steps through all of them), of those shown.
+  const order = S.photos.map((_, i) => i).filter((i) => !only || only.has(S.photos[i].file_id));
 
   let next = 0, scene = null;
   const sentinel = h('div', {});
   const more = () => {
-    for (let i = next; i < Math.min(next + 120, S.photos.length); i++) {
+    for (const i of order.slice(next, next + 120)) {
       const p = S.photos[i];
       if (p.scene !== scene) {
         scene = p.scene;
@@ -1504,7 +1704,7 @@ function viewColour(view) {
         h('div', { class: 'name' }, p.rel_path.split('/').pop())), sentinel);
     }
     next += 120;
-    if (next >= S.photos.length) { watcher.disconnect(); sentinel.remove(); }
+    if (next >= order.length) { watcher.disconnect(); sentinel.remove(); }
   };
   const watcher = new IntersectionObserver((entries) => {
     if (entries.some((e) => e.isIntersecting)) more();
@@ -1577,10 +1777,12 @@ function viewEditor(view) {
     };
     probe.src = url;
   };
+  let why = null;   // the Why panel, made below; it follows what is saved
   const save = (ids) => api('/api/adjust', { root: S.root, file_ids: ids, adj })
     .then((r) => {
       const stored = isDefault() ? null : r.adj;
       for (const x of S.photos) if (ids.includes(x.file_id)) { x.adj = stored; x.auto = false; x.fixed_stale = !!x.fixed; }
+      if (why && why.isConnected && ids.includes(p.file_id)) why.reload();
     }).catch((e) => toast(e.message));
   const changed = () => {
     show();
@@ -1700,6 +1902,25 @@ function viewEditor(view) {
     onclick: () => { clearTimeout(saveTimer); save([p.file_id]).then(() => exportTiff([p.file_id])); },
   }, busy() && S.job.action === 'tiff' ? 'Writing TIFF…' : 'Export 16-bit TIFF…') : null;
 
+  // Why it looks as it does: every decision about this photo, with its undo.
+  // "Undo" there moves the slider here, so the two always agree.
+  const setSource = (source) => {
+    clearTimeout(saveTimer);
+    save([p.file_id])
+      .then(() => api('/api/source', { root: S.root, file_ids: [p.file_id], source }))
+      .then(() => { p.source = source || null; p.fixed_stale = !!p.fixed; S.stamp = Date.now(); render(); })
+      .catch((err) => toast(err.message));
+  };
+  why = whyBox(p.file_id, {
+    set: (key, value) => {
+      if (key === 'turn') { adj.turn = value; turnSync(); } else {
+        const i = SLIDERS.findIndex(([k]) => k === key);
+        if (i >= 0) rows[i]._set(value);
+      }
+      changed();
+    },
+    source: setSource,
+  });
   const wb = p.wb_mode ? `Camera white balance: ${p.wb_mode}` : 'Camera white balance not recorded';
   view.replaceChildren(h('div', { class: 'editor' },
     stage,
@@ -1718,6 +1939,7 @@ function viewEditor(view) {
         split,
         compare,
         h('button', { class: 'btn', onclick: () => { rows.forEach((r) => r._reset()); adj.turn = 0; turnSync(); changed(); } }, 'Reset')),
+      h('div', { class: 'why-fold' }, h('div', { class: 'why-head' }, 'Why it looks like this'), why),
       tiff ? h('div', { class: 'editor-row' }, tiff) : null,
       sceneMates.length > 1 ? h('button', {
         class: 'btn', title: 'Photos taken within 90 seconds of each other are one scene',
@@ -1740,7 +1962,8 @@ function viewEditor(view) {
       }, `Apply to all ${sceneMates.length} photos of this scene`) : null,
       h('div', { class: 'muted small-text' },
         'Changes are saved as you go and only affect the copy written to _fixed. The original file is never changed. ' +
-        'Press "Write corrected copies" on the previous page when you are done.'))));
+        'Press "Write corrected copies" on the previous page when you are done.'),
+      infoSection({ id: p.file_id }))));
   show();
   develop();
 }
@@ -2015,6 +2238,10 @@ function viewUpload(view) {
 // ---------------------------------------------------------------- wiring
 window.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.altKey || e.metaKey) return;
+  if (!$('help').hidden) {
+    if (e.key === 'Escape') $('help').hidden = true;
+    return;
+  }
   if (!$('modal').hidden) {
     if (e.key === 'Escape') ($('modal-cancel').hidden ? $('modal-ok') : $('modal-cancel')).click();
     return;
@@ -2027,6 +2254,7 @@ window.addEventListener('keydown', (e) => {
     else if (k === 'ArrowDown' || k === 'PageDown') viewerJump(1);
     else if (k === 'ArrowUp' || k === 'PageUp') viewerJump(-1);
     else if (k === 'i' || k === 'I') toggleViewerInfo();
+    else if (k === 'w' || k === 'W') toggleViewerWhy();
     else if (k === 'k' || k === 'K') viewerRole('keeper');
     else if (k === 'x' || k === 'X') viewerRole('move');
     else return;
@@ -2045,6 +2273,9 @@ async function init() {
   $('job-close').onclick = () => { S.job = null; renderJob(); };
   $('viewer-close').onclick = closeViewer;
   $('viewer-info-btn').onclick = toggleViewerInfo;
+  $('viewer-why-btn').onclick = toggleViewerWhy;
+  $('how').onclick = () => showHelp();
+  $('help').onclick = (e) => { if (e.target === $('help')) $('help').hidden = true; };
   $('viewer-keep').onclick = () => viewerRole('keeper');
   $('viewer-move').onclick = () => viewerRole('move');
   $('viewer-stage').onclick = (e) => { if (e.target !== $('viewer-video')) $('viewer-stage').classList.toggle('zoom'); };

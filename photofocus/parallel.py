@@ -36,10 +36,37 @@ def cores() -> int:
     return max(1, n or os.cpu_count() or 1)
 
 
-def workers(limit: int | None = None) -> int:
+def memory() -> int | None:
+    """Bytes of memory in this computer, or None when it cannot be told."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class _Status(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+            st = _Status()
+            st.dwLength = ctypes.sizeof(_Status)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                return int(st.ullTotalPhys)
+            return None
+        return int(os.sysconf("SC_PAGE_SIZE")) * int(os.sysconf("SC_PHYS_PAGES"))   # macOS, Linux
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def workers(limit: int | None = None, each_gb: float | None = None) -> int:
     """How many files to work on at once. One core is left for the app itself
     (it goes on drawing pictures while a scan runs) once there are four or
-    more. PHOTOFOCUS_WORKERS overrides the count; 1 means one file at a time."""
+    more. PHOTOFOCUS_WORKERS overrides the count; 1 means one file at a time.
+
+    `each_gb` is for work that needs much memory per file (a RAW converted at
+    full size): then no more run at once than half of this computer's memory
+    holds, so a machine with little memory is not driven into swapping."""
     env = os.environ.get("PHOTOFOCUS_WORKERS", "")
     if env.isdigit() and int(env) > 0:
         n = int(env)
@@ -47,10 +74,13 @@ def workers(limit: int | None = None) -> int:
         n = cores()
         if n >= 4:
             n -= 1
+        if each_gb:
+            total = memory()
+            n = min(n, max(1, int((total / 2**30) * 0.5 // each_gb))) if total else min(n, 2)
     return max(1, min(n, limit) if limit else n)
 
 
-def for_each(fn, items, then=None, limit: int | None = None) -> None:
+def for_each(fn, items, then=None, limit: int | None = None, each_gb: float | None = None) -> None:
     """Call `fn(item)` for every item on several threads, and `then(item,
     result)` on the calling thread as each one finishes (in the order they
     finish, not the order given).
@@ -59,7 +89,7 @@ def for_each(fn, items, then=None, limit: int | None = None) -> None:
     its progress report) ends the work: files not started are dropped, the few
     in hand are finished, and the exception is passed on."""
     items = list(items)
-    n = min(workers(limit), len(items))
+    n = min(workers(limit, each_gb), len(items))
     if n <= 1:
         for item in items:
             result = fn(item)

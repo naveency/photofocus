@@ -199,42 +199,80 @@ def read_faces(conn, root, members: list[dict], progress=None, luma: bool = Fals
     return lumas
 
 
-def _choose(cluster: list[dict]) -> tuple[dict, str]:
-    """Return (winning shot, human-readable reason)."""
+def _choose(cluster: list[dict]) -> tuple[dict, dict]:
+    """Return (winning shot, the figures behind the choice). The figures are
+    what explain.py words: for the winner, how its eyes and faces were and what
+    it won on; for every other shot (under "others", in time order), the first
+    thing in the ranking it lost on."""
     max_faces = max(s["q"]["faces"] for s in cluster)
     brightest = max((s.get("luma") or 0.0) for s in cluster)
 
     def dark(s):
         return s.get("luma") is not None and s["luma"] < _DARK_SHARE * brightest
 
-    def key(s):
+    def penalty(s):
         q = s["q"]
-        penalty = (q["eyes_closed"] + _MISSING_FACE_PENALTY * (max_faces - q["faces"])
-                   + _UNKNOWN_EYES_PENALTY * q["eyes_unknown"] + _DARK_PENALTY * dark(s))
-        sharp = (q["face_sharp"] or 0.0) if max_faces else s["sharp"]
-        return (penalty, -sharp, -s["res"], _keeper_sort_key(s["rep"]["rel_path"]))
+        return (q["eyes_closed"] + _MISSING_FACE_PENALTY * (max_faces - q["faces"])
+                + _UNKNOWN_EYES_PENALTY * q["eyes_unknown"] + _DARK_PENALTY * dark(s))
+
+    def sharpness(s):
+        return (s["q"]["face_sharp"] or 0.0) if max_faces else s["sharp"]
+
+    def key(s):
+        return (penalty(s), -sharpness(s), -s["res"], _keeper_sort_key(s["rep"]["rel_path"]))
 
     ranked = sorted(cluster, key=key)
     best = ranked[0]
     q = best["q"]
-    name = PurePosixPath(best["rep"]["rel_path"]).stem
-    if max_faces == 0:
-        why = "no faces found, sharpest frame"
-    else:
-        open_n = q["faces"] - q["eyes_closed"] - q["eyes_unknown"]
-        why = f"eyes open on {open_n} of {q['faces']} faces"
-        if q["eyes_unknown"]:
-            why += f", {q['eyes_unknown']} unreadable"
-        rivals = [s for s in ranked[1:] if key(s)[0] == key(best)[0]]
-        if rivals:
-            why += ", sharpest faces among the tied frames"
-        worse = sum(1 for s in ranked[1:] if s["q"]["eyes_closed"] > q["eyes_closed"])
-        if worse:
-            why += f"; {worse} other frame{'s' if worse != 1 else ''} had more closed eyes"
-    darker = sum(1 for s in cluster if dark(s) and s is not best)
-    if darker and not dark(best):
-        why += f"; {darker} much darker frame{'s' if darker != 1 else ''} passed over"
-    return best, f"best of {len(cluster)} shots: {name} ({why})"
+
+    def lost_on(s) -> dict:
+        sq = s["q"]
+        if dark(s) and not dark(best):
+            return {"lost_on": "darker", "luma_ratio": round((s["luma"] or 0) / brightest, 2) if brightest else None}
+        if penalty(s) > penalty(best) + 1e-9:
+            if sq["eyes_closed"] > q["eyes_closed"]:
+                return {"lost_on": "blinked", "closed": sq["eyes_closed"] - q["eyes_closed"],
+                        "best_closed": q["eyes_closed"], "faces": sq["faces"]}
+            if sq["faces"] < q["faces"]:
+                return {"lost_on": "fewer_faces", "faces": sq["faces"], "best_faces": q["faces"]}
+            if sq["eyes_unknown"] > q["eyes_unknown"]:
+                return {"lost_on": "eyes_unclear", "unknown": sq["eyes_unknown"]}
+            return {"lost_on": "worse_faces"}
+        if sharpness(s) < sharpness(best):
+            b = sharpness(best)
+            return {"lost_on": "less_sharp", "sharp_ratio": round(sharpness(s) / b, 2) if b else None,
+                    "by_faces": bool(max_faces)}
+        if s["res"] < best["res"]:
+            return {"lost_on": "smaller"}
+        return {"lost_on": "tie"}
+
+    others = [{"id": s["rep"]["id"], "name": PurePosixPath(s["rep"]["rel_path"]).stem, **lost_on(s)}
+              for s in cluster if s is not best]
+    rivals = [s for s in ranked[1:] if abs(penalty(s) - penalty(best)) < 1e-9]
+    times = [s["t"] for s in cluster if s["t"] is not None]
+    facts = {
+        "winner": PurePosixPath(best["rep"]["rel_path"]).stem, "shots": len(cluster),
+        "span": (max(times) - min(times)) if len(times) >= 2 else None,
+        "faces": q["faces"] if max_faces else 0, "closed": q["eyes_closed"], "unknown": q["eyes_unknown"],
+        "by": "nofaces" if not max_faces else ("sharp" if rivals else "eyes"),
+        "others": others,
+    }
+    return best, facts
+
+
+def _record(conn, topic: str, cluster: list[dict], best: dict, facts: dict, **extra) -> None:
+    """Keep why each shot of a cluster was kept or not (explain.py)."""
+    from photofocus import explain
+
+    lost = {o["id"]: o for o in facts["others"]}
+    group = {k: facts[k] for k in ("winner", "shots", "span")} | extra   # what a set-aside shot is told
+    for s in cluster:
+        for m in s["files"]:
+            if s is best:
+                explain.record(conn, m["id"], topic, "best", **facts, **extra)
+            else:
+                mine = {k: v for k, v in lost[s["rep"]["id"]].items() if k not in ("id", "name")}
+                explain.record(conn, m["id"], topic, "lost", **group, **mine)
 
 
 def _winner_roles(shot: dict) -> dict[int, str]:
@@ -284,13 +322,21 @@ def run(conn, root, progress=None) -> dict:
                 files = cluster[0]["files"]
                 if len(files) > 1:  # a lone RAW+JPEG pair
                     roles = _winner_roles(cluster[0])
-                    if all(r == "keeper" for r in roles.values()):
+                    both = all(r == "keeper" for r in roles.values())
+                    if both:
                         roles = {fid: "keep_both" for fid in roles}
-                    _emit(conn, "raw_jpeg", "RAW + JPEG of the same shot", roles, {})
+                    from photofocus import explain
+                    code = "raw_jpeg" if both else "raw_jpeg_policy"
+                    for fid in roles:
+                        explain.record(conn, fid, "near", code, keep="RAW" if neardup.RAW_JPEG_POLICY == "keep_raw" else "JPEG")
+                    _emit(conn, "raw_jpeg", explain.group_line(code, {}), roles, {})
                 else:
                     stats["split_off"] += 1
                 continue
-            best, reason = _choose(cluster)
+            best, facts = _choose(cluster)
+            from photofocus import explain
+            reason = explain.group_line("near", facts)
+            _record(conn, "near", cluster, best, facts)
             roles: dict[int, str] = {}
             scores: dict[int, float] = {}
             for s in cluster:

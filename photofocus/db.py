@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS moves (
     file_id    INTEGER REFERENCES files(id) ON DELETE SET NULL,
     from_path  TEXT NOT NULL,
     to_path    TEXT NOT NULL,
-    applied_at REAL
+    applied_at REAL,
+    why        TEXT                    -- why it was set aside, in words, kept for WHY.txt
 );
 
 -- Camera settings per file (the `settings` stage): what the camera was set to,
@@ -146,6 +147,20 @@ CREATE TABLE IF NOT EXISTS sources (
     source  TEXT NOT NULL              -- camera | engine
 );
 
+-- Why the app decided what it did about a photo (explain.py turns these into
+-- sentences). One row per photo and topic, written by the stage that decided:
+-- exact / near / scene / cross (which shot is kept), flag (worth a second
+-- look), exposure / contrast / highlights / shadows / angle (auto adjust),
+-- wb and source (written copies). `facts` holds the figures as JSON.
+CREATE TABLE IF NOT EXISTS reasons (
+    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    topic   TEXT NOT NULL,
+    code    TEXT NOT NULL,
+    facts   TEXT,
+    made_at REAL,
+    PRIMARY KEY (file_id, topic)
+);
+
 -- Choices made in the app for this folder (e.g. how its RAW files are
 -- converted). Kept here, with the folder, and nowhere else.
 CREATE TABLE IF NOT EXISTS options (
@@ -195,12 +210,15 @@ def db_path(root: Path) -> Path:
     return root / DB_DIRNAME / DB_FILENAME
 
 
-def connect(root: Path) -> sqlite3.Connection:
-    """Open (creating if needed) the manifest for ``root`` and ensure the schema."""
+def connect(root: Path, handed_over: bool = False) -> sqlite3.Connection:
+    """Open (creating if needed) the manifest for ``root`` and ensure the schema.
+
+    `handed_over`: the connection is used by one worker thread and closed later
+    by the thread that started the work (SQLite otherwise refuses that)."""
     adopt_legacy(root)
     d = root / DB_DIRNAME
     d.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path(root))
+    conn = sqlite3.connect(db_path(root), check_same_thread=not handed_over)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
@@ -208,6 +226,9 @@ def connect(root: Path) -> sqlite3.Connection:
     # An index made before hand adjustments existed has no fixes.adj column.
     if "adj" not in {r["name"] for r in conn.execute("PRAGMA table_info(fixes)")}:
         conn.execute("ALTER TABLE fixes ADD COLUMN adj TEXT")
+    # ... nor moves.why, from before reasons were recorded.
+    if "why" not in {r["name"] for r in conn.execute("PRAGMA table_info(moves)")}:
+        conn.execute("ALTER TABLE moves ADD COLUMN why TEXT")
     # ... and one made before blank frames and scenes were looked for lacks these.
     have = {r["name"] for r in conn.execute("PRAGMA table_info(looks)")}
     for col, kind in (("luma_std", "REAL"), ("hist", "TEXT")):

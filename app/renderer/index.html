@@ -16,6 +16,7 @@
     <button id="import-card" class="btn ghost wide">Import from card…</button>
     <button id="add-folder" class="btn ghost wide">+ Open folder</button>
     <button id="update-note" class="update-note" hidden></button>
+    <button id="how" class="side-link">How Photo Focus decides</button>
     <button id="about" class="side-link">About Photo Focus</button>
     <div class="side-foot" id="version"></div>
   </aside>
@@ -47,6 +48,7 @@
   <div id="viewer" hidden>
     <div class="viewer-top">
       <div id="viewer-cap" class="grow"></div>
+      <button id="viewer-why-btn" class="btn small">Why (W)</button>
       <button id="viewer-info-btn" class="btn small">Details (I)</button>
       <button id="viewer-keep" class="btn small">Keep (K)</button>
       <button id="viewer-move" class="btn small">Set aside (X)</button>
@@ -54,6 +56,7 @@
     </div>
     <div class="viewer-mid">
       <div id="viewer-stage"><img id="viewer-img" alt=""><video id="viewer-video" controls hidden></video></div>
+      <aside id="viewer-why" hidden></aside>
       <aside id="viewer-info" class="info" hidden></aside>
     </div>
     <div id="viewer-strip"></div>
@@ -69,6 +72,7 @@
       </div>
     </div>
   </div>
+  <div id="help" hidden></div>
   <div id="toast" hidden></div>
 
   <script src="app.js"></script>

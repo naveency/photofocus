@@ -22,8 +22,28 @@ from photofocus import faces
 _MAX_LEAN = 20.0      # leaning further than this is not standing
 _SEEN = 0.5           # the model's confidence that a joint is really in view
 
-_lock = threading.Lock()
-_reader = None
+# Readers are lent out one per call and handed back, so several photos can be
+# read at once (auto adjust of a whole folder works on several cores). One
+# reader cannot be shared: the models keep state between calls. A reader is
+# made only when every existing one is busy, so there are never more than the
+# calls running at once, and loading is one at a time (it silences stderr).
+_pool: list = []
+_pool_lock = threading.Lock()
+_load_lock = threading.Lock()
+
+
+class _Lent:
+    def __enter__(self):
+        with _pool_lock:
+            self.reader = _pool.pop() if _pool else None
+        if self.reader is None:
+            with _load_lock:
+                self.reader = _Reader()
+        return self.reader
+
+    def __exit__(self, *exc):
+        with _pool_lock:
+            _pool.append(self.reader)
 
 
 class _Reader(faces.FaceScorer):
@@ -89,12 +109,9 @@ def face_light(im: Image.Image) -> float | None:
     """How bright the faces in the picture are, 0 black .. 1 white (the middle
     face when there are several), or None when there are none. Background
     faces are left out, as everywhere else."""
-    global _reader
     rgb = np.asarray(im.convert("RGB"))
-    with _lock:
-        if _reader is None:
-            _reader = _Reader()
-        boxes = [b for b in _reader._detect(rgb) if b[2] >= faces._MIN_FACE_PX]
+    with _Lent() as reader:
+        boxes = [b for b in reader._detect(rgb) if b[2] >= faces._MIN_FACE_PX]
     if not boxes:
         return None
     biggest = max(b[2] for b in boxes)
@@ -114,14 +131,11 @@ def leans(im: Image.Image) -> list[tuple[float, float, float, bool]]:
     picture. Lean is in degrees, positive when the person leans to the right
     of the frame; weight is how much of the frame they take up; place runs
     from -1 at the left edge to 1 at the right."""
-    global _reader
     rgb = np.asarray(im.convert("RGB"))
-    with _lock:
-        if _reader is None:
-            _reader = _Reader()
-        boxes = [b for b in _reader._detect(rgb) if b[2] >= faces._MIN_FACE_PX]
+    with _Lent() as reader:
+        boxes = [b for b in reader._detect(rgb) if b[2] >= faces._MIN_FACE_PX]
         if boxes:
             biggest = max(b[2] for b in boxes)
             boxes = [b for b in boxes if b[2] >= faces._BACKGROUND_RATIO * biggest]
-        found = [_reader.lean(rgb, b[:4]) for b in boxes]
+        found = [reader.lean(rgb, b[:4]) for b in boxes]
     return [f for f in found if f is not None]

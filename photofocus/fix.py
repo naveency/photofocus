@@ -42,6 +42,7 @@ from PIL import Image
 from photofocus import adjust
 from photofocus import imaging  # noqa: F401 - importing it registers the HEIC opener
 from photofocus import neardup
+from photofocus import parallel
 from photofocus import rawengine
 from photofocus import runtime
 from photofocus.db import DB_DIRNAME
@@ -207,26 +208,88 @@ def _mode(it: dict, source: str, own: dict[int, str], engine_ok: bool) -> str:
     return "camera" if mode in ("auto", "engine") and not engine_ok else mode
 
 
-def worth_engine(it: dict, adj: dict) -> str | None:
-    """Why this RAW is worth converting from its sensor data, or None when the
-    camera's JPEG will do. Judged from the hand adjustment and the automatic
-    white balance: the one just worked out, or (`was`) the one its copy was
-    written with."""
+def engine_reason(it: dict, adj: dict) -> tuple[str, dict] | None:
+    """Why this RAW is worth converting from its sensor data, as (code,
+    figures) for explain.py, or None when the camera's JPEG will do. Judged
+    from the hand adjustment and the automatic white balance: the one just
+    worked out, or (`was`) the one its copy was written with."""
     ev = adj["exposure"]
     if abs(ev) >= _ENGINE_EV:
-        return f"exposure changed by {ev:+.2g} stops"
-    blown = (it.get("bright_frac") or 0.0) >= _ENGINE_BLOWN
-    if ev <= -_ENGINE_DARKEN and blown:
-        return "darkened, with blown highlights to bring back"
-    if adj.get("highlights", 0.0) <= _ENGINE_HL and blown:
-        return "bright areas brought down, with blown highlights to bring back"
+        return "exposure", {"ev": ev}
+    blown = it.get("bright_frac") or 0.0
+    if ev <= -_ENGINE_DARKEN and blown >= _ENGINE_BLOWN:
+        return "darken_blown", {"ev": ev, "blown": blown}
+    if adj.get("highlights", 0.0) <= _ENGINE_HL and blown >= _ENGINE_BLOWN:
+        return "highlights_blown", {"hl": adj.get("highlights", 0.0), "blown": blown}
     final = it["final"] if "final" in it else it.get("was")
     wb = adjust.wb_offset(adj)
     if final is not None:
         wb = (adj["amount"] * final[0] + wb[0], adj["amount"] * final[1] + wb[1])
     if max(abs(wb[0]), abs(wb[1])) >= _ENGINE_WB:
-        return "large white balance correction"
+        return "wb", {"r": wb[0], "b": wb[1]}
     return None
+
+
+def worth_engine(it: dict, adj: dict) -> str | None:
+    """`engine_reason` in a few words, or None."""
+    from photofocus import explain
+
+    found = engine_reason(it, adj)
+    return None if found is None else explain.engine_short(*found)
+
+
+def source_reason(conn, it: dict, adj: dict) -> tuple[str, dict]:
+    """How a kept RAW becomes a picture, and why, as (code, figures) for
+    explain.py. `it` has been through _mark_sources."""
+    mode, own = it.get("mode"), own_sources(conn).get(it["id"])
+    if mode == "develop" or it.get("develop"):
+        return "develop", {}
+    if own == "engine" and mode == "engine":
+        return "engine_own", {}
+    if own == "camera":
+        return "camera_own", {}
+    if mode == "engine":
+        return "engine_folder", {}
+    if mode == "auto":
+        found = engine_reason(it, adj)
+        return ("engine_auto", {"why": found[0], **found[1]}) if found else ("camera_auto", {})
+    if chosen_source(conn) in ("engine", "auto") or own == "engine":
+        return "camera_missing", {}
+    return "camera_folder", {}
+
+
+def wb_reason(it: dict, adj: dict | None = None) -> tuple[str, dict]:
+    """The automatic white balance of a kept photo, as (code, figures) for
+    explain.py: the correction as it is applied, with the amount set by hand."""
+    adj = adj or adjust.DEFAULT
+    if it.get("develop"):
+        return "developed", {}
+    if it.get("est") is None:
+        return ("mono" if "monochrome" in (it.get("note") or "") else "unjudged"), {}
+    final = it.get("final") or (0.0, 0.0)
+    r, b = adj["amount"] * final[0], adj["amount"] * final[1]
+    if max(abs(r), abs(b)) < _NEGLIGIBLE:
+        return "neutral", {}
+    return "corrected", {"r": r, "b": b, "auto_wb": is_auto_wb(it.get("wb_mode")), "wb_mode": it.get("wb_mode"),
+                         "jpeg": it["kind"] != "raw", "scene_n": it.get("scene_n", 1)}
+
+
+def engine_bound(conn, file_ids) -> list[int]:
+    """Which of these kept RAW photos RawTherapee converts with their present
+    adjustment (by exposure, bright areas or a colour change set by hand; the
+    automatic white balance is not worked out here)."""
+    from photofocus import rawengine as _re
+
+    ids = set(file_ids)
+    source, own, engine_ok = chosen_source(conn), own_sources(conn), _re.find() is not None
+    adjs = adjust.load(conn)
+    out = []
+    for it in _candidates(conn):
+        if it["id"] in ids and it["kind"] == "raw":
+            it["mode"] = _mode(it, source, own, engine_ok)
+            if uses_engine(it, adjust.normalise(adjs.get(it["id"])) if it["id"] in adjs else adjust.DEFAULT):
+                out.append(it["id"])
+    return out
 
 
 def uses_engine(it: dict, adj: dict) -> bool:
@@ -410,6 +473,7 @@ def _settle(scene: list[dict]) -> None:
         return
     med = (float(np.median([e[0] for e in known])), float(np.median([e[1] for e in known])))
     for it in scene:
+        it["scene_n"] = len(known)
         own = it.get("est")
         if own is None:
             it["final"] = None  # unjudgeable (e.g. monochrome): never borrow a cast
@@ -672,17 +736,20 @@ def export_tiff(conn, root: Path, file_ids: list[int], dest: Path, strength: flo
     stats = {"written": 0, "replaced": 0, "skipped": len(ids) - len(wanted), "failed": [], "bytes": 0}
     used: set[str] = set()
     dest.mkdir(parents=True, exist_ok=True)
-    for n, (it, scene) in enumerate(wanted, 1):
-        if check:
-            check()
-        src = root / it["rel_path"]
+    names = {}
+    for it, _scene in wanted:   # names first, on this thread: two photos never share one
         stem = PurePosixPath(it["rel_path"]).stem
-        name = f"{stem}.tif" if stem.lower() not in used else f"{stem}_{it['id']}.tif"
+        names[it["id"]] = f"{stem}.tif" if stem.lower() not in used else f"{stem}_{it['id']}.tif"
         used.add(stem.lower())
+
+    def one(job):
+        """Convert and write one TIFF; any thread. Returns (replaced, bytes) or the error."""
+        it, scene = job
+        src = root / it["rel_path"]
+        name = names[it["id"]]
         try:
             if it.get("develop"):
                 raise RuntimeError("this RAW has no camera's JPEG inside to judge its colour from")
-            _ensure_estimates(root, scene, strength)
             adj = adjs.get(it["id"], adjust.DEFAULT)
             a, icc = _engine_picture(root, it, _gains_for(it, adj), adj)
             ok, data = cv2.imencode(".tif", a[:, :, ::-1], [cv2.IMWRITE_TIFF_COMPRESSION, _TIFF_COMPRESSION])
@@ -701,12 +768,28 @@ def export_tiff(conn, root: Path, file_ids: list[int], dest: Path, strength: flo
             finally:
                 part.unlink(missing_ok=True)
                 (dest / (name + ".icc")).unlink(missing_ok=True)
-            stats["replaced" if was_there else "written"] += 1
-            stats["bytes"] += out.stat().st_size
+            return was_there, out.stat().st_size
         except Exception as e:  # noqa: BLE001
-            stats["failed"].append((PurePosixPath(it["rel_path"]).name, str(e)))
+            return e
+
+    done = 0
+
+    def finished(job, res):
+        nonlocal done
+        if isinstance(res, Exception):
+            stats["failed"].append((PurePosixPath(job[0]["rel_path"]).name, str(res)))
+        else:
+            stats["replaced" if res[0] else "written"] += 1
+            stats["bytes"] += res[1]
+        done += 1
+        if check:
+            check()
         if progress:
-            progress(n, len(wanted))
+            progress(done, len(wanted))
+
+    for scene in {id(sc): sc for _it, sc in wanted}.values():
+        _ensure_estimates(root, scene, strength)   # before the workers: they only read them
+    parallel.for_each(one, wanted, finished, each_gb=ENGINE_GB)
     return stats
 
 
@@ -811,13 +894,10 @@ def _estimate(root: Path, it: dict, strength: float):
 
 
 def _ensure_estimates(root: Path, scene: list[dict], strength: float) -> None:
-    for x in scene:
-        if "est" in x:
-            continue
-        try:
-            x["est"], x["note"], x["base"] = _estimate(root, x, strength)
-        except Exception as e:  # noqa: BLE001
-            x["est"], x["note"], x["base"] = None, f"unreadable: {e}", (0.0, 0.0)
+    def found(x, res):
+        x["est"], x["note"], x["base"] = res
+
+    parallel.for_each(lambda x: _estimate_safe(root, x, strength), [x for x in scene if "est" not in x], found)
     _settle(scene)
 
 
@@ -1084,6 +1164,67 @@ def render(conn, root: Path, file_id: int, adj: dict | None = None, edge: int = 
     return _finish(im, _gains_for(it, adj), adj), info
 
 
+# Memory one full-size RAW conversion takes while it runs (RawTherapee, or the
+# built-in converter): what decides how many run at once (parallel.workers).
+ENGINE_GB = 4.0   # RawTherapee measured at 3.6 GB at its peak on a 32 MP CR3, plus the picture held here
+_COPIES_AT_ONCE = 4   # whole files copied at once (videos): the disk is the limit
+
+
+def _estimate_safe(root: Path, it: dict, strength: float):
+    """`_estimate`, with a photo that cannot be read reported, not raised."""
+    try:
+        return _estimate(root, it, strength)
+    except Exception as e:  # noqa: BLE001
+        return None, f"unreadable: {e}", (0.0, 0.0)
+
+
+def _write_one(root: Path, it: dict) -> tuple:
+    """Write one kept photo's copy into _fixed. Touches no index, so it can run
+    on any thread. Returns (where it went, the note for it, which count it
+    adds to, None), or (None, None, None, the error) when it failed."""
+    src = root / it["rel_path"]
+    final = it.get("final")
+    note = it["note"]
+    adj = it["adj"]
+    by_hand = "" if adjust.is_default(adj) else "; adjusted by hand"
+    try:
+        if it.get("develop"):
+            if final is None:
+                raise RuntimeError(note)
+            rel = _dest_rel(it["rel_path"], keep_ext=False)
+            _develop_raw(src, root / rel, final, _raw_preview(root, it),
+                         it["exposure_comp"], _gains_for(it, adj), adj)
+            return rel, note + by_hand, "developed", None
+        if it["kind"] == "raw":
+            gains = _gains_for(it, adj)
+            changed = gains is not None or not adjust.tone_neutral(adj)
+            rel = _dest_rel(it["rel_path"], keep_ext=False, changed=changed)
+            if uses_engine(it, adj):
+                _engine_jpeg(root, root / rel, it, gains, adj)
+                why = worth_engine(it, adj) if it.get("mode") == "auto" else None
+                note = (f"converted by RawTherapee{f' ({why})' if why else ''}; "
+                        + (note + by_hand if changed else "colour left as shot"))
+                return rel, note, "engine", None
+            _camera_jpeg(src, root / rel, it, gains, adj)
+            if changed:
+                note += by_hand
+            elif final is not None:
+                note = "already neutral, camera's JPEG used as it is"
+            return rel, note, "camera", None
+        if _gains_for(it, adj) is None and adjust.tone_neutral(adj):
+            rel = _dest_rel(it["rel_path"], keep_ext=True)
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, root / rel)
+            if final is not None:
+                note = "already neutral, copied unchanged"
+            return rel, note, "copied", None
+        rel = _dest_rel(it["rel_path"], keep_ext=False)
+        _correct_image(src, root / rel, _gains_for(it, adj), adj)
+        return rel, note.removesuffix(", copied unchanged") + by_hand, "corrected", None
+    except Exception as e:  # noqa: BLE001
+        return None, None, None, e
+
+
 def run(conn, root: Path, strength: float = AWB_STRENGTH, force: bool = False,
         progress=None, raw_source: str | None = None) -> dict:
     source = chosen_source(conn, raw_source)
@@ -1102,10 +1243,15 @@ def run(conn, root: Path, strength: float = AWB_STRENGTH, force: bool = False,
     total = len(items) * 2 + len(videos)
     step = 0
 
-    # Pass 1: estimate every photo's correction.
-    for it in items:
+    def tick():
+        nonlocal step
         step += 1
-        src = root / it["rel_path"]
+        if progress:
+            progress(step, total)
+
+    # Pass 1: estimate every photo's correction, several photos at once.
+    todo = []
+    for it in items:
         out = done.get(it["id"])
         it["adj"] = adjs.get(it["id"], adjust.DEFAULT)
         # With "auto", whether a copy is still made the right way is judged from
@@ -1115,105 +1261,99 @@ def run(conn, root: Path, strength: float = AWB_STRENGTH, force: bool = False,
         if (not force and out and (root / out).exists()
                 and done_adj.get(it["id"], "") == _sig(it, it["adj"])):
             it["skip"] = True
+            tick()
         else:
-            try:
-                it["est"], it["note"], it["base"] = _estimate(root, it, strength)
-            except Exception as e:  # noqa: BLE001
-                it["est"], it["note"], it["error"] = None, f"unreadable: {e}", True
-        if progress:
-            progress(step, total)
+            todo.append(it)
+
+    def estimated(it, found):
+        it["est"], it["note"], it["base"] = found
+        if it["est"] is None and it["note"].startswith("unreadable: "):
+            it["error"] = True
+        tick()
+
+    parallel.for_each(lambda it: _estimate_safe(root, it, strength), todo, estimated)
 
     # Scene consistency. Skipped photos take no part; they were settled last run.
-    for scene in _scenes([it for it in items if not it.get("skip")]):
+    for scene in _scenes(todo):
         _settle(scene)
 
-    # Pass 2: write the outputs.
+    # Pass 2: write the outputs. The pictures are made on several cores at once;
+    # what was written is recorded here, on this thread only. Converting a RAW
+    # at full size (RawTherapee, or the built-in converter) needs much memory,
+    # so those go last, as many at once as this computer's memory holds.
     for it in items:
-        step += 1
         if it.get("skip"):
             stats["skipped"] += 1
-        elif it.get("error"):
+            tick()
+    for it in todo:
+        if it.get("error"):
             stats["failed"] += 1
             print(f"\n  failed: {it['rel_path']} ({it['note']})")
+            tick()
+    ready = [it for it in todo if not it.get("error")]
+    heavy = [it for it in ready if it.get("develop") or (it["kind"] == "raw" and uses_engine(it, it["adj"]))]
+    heavy_ids = {it["id"] for it in heavy}
+    light = [it for it in ready if it["id"] not in heavy_ids]
+    made: dict[int, str] = {}
+
+    def written(it, res):
+        rel, note, kind, err = res
+        if err is not None:
+            stats["failed"] += 1
+            print(f"\n  failed: {it['rel_path']} ({err})")
         else:
-            src = root / it["rel_path"]
-            final = it.get("final")
-            note = it["note"]
-            adj = it["adj"]
-            by_hand = "" if adjust.is_default(adj) else "; adjusted by hand"
-            try:
-                if it.get("develop"):
-                    if final is None:
-                        raise RuntimeError(note)
-                    rel = _dest_rel(it["rel_path"], keep_ext=False)
-                    _develop_raw(src, root / rel, final, _raw_preview(root, it),
-                                 it["exposure_comp"], _gains_for(it, adj), adj)
-                    note += by_hand
-                    stats["developed"] += 1
-                elif it["kind"] == "raw":
-                    gains = _gains_for(it, adj)
-                    changed = gains is not None or not adjust.tone_neutral(adj)
-                    rel = _dest_rel(it["rel_path"], keep_ext=False, changed=changed)
-                    if uses_engine(it, adj):
-                        _engine_jpeg(root, root / rel, it, gains, adj)
-                        why = worth_engine(it, adj) if it.get("mode") == "auto" else None
-                        note = (f"converted by RawTherapee{f' ({why})' if why else ''}; "
-                                + (note + by_hand if changed else "colour left as shot"))
-                        stats["engine"] += 1
-                    else:
-                        _camera_jpeg(src, root / rel, it, gains, adj)
-                        if changed:
-                            note += by_hand
-                        elif final is not None:
-                            note = "already neutral, camera's JPEG used as it is"
-                        stats["camera"] += 1
-                elif _gains_for(it, adj) is None and adjust.tone_neutral(adj):
-                    rel = _dest_rel(it["rel_path"], keep_ext=True)
-                    (root / rel).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src, root / rel)
-                    if final is not None:
-                        note = "already neutral, copied unchanged"
-                    stats["copied"] += 1
-                else:
-                    rel = _dest_rel(it["rel_path"], keep_ext=False)
-                    _correct_image(src, root / rel, _gains_for(it, adj), adj)
-                    note = note.removesuffix(", copied unchanged") + by_hand
-                    stats["corrected"] += 1
-                conn.execute(
-                    "INSERT OR REPLACE INTO fixes (file_id, out_path, gain_r, gain_b, note, "
-                    "fixed_at, adj) VALUES (?,?,?,?,?,?,?)",
-                    (it["id"], rel, math.exp(final[0]) if final else None,
-                     math.exp(final[1]) if final else None, note, time.time(),
-                     _sig(it, adj)),
-                )
-                conn.commit()
-                # A redo can change the output name; don't leave the old copy behind.
-                old = done.get(it["id"])
-                if old and old != rel and old.startswith(FIXED_DIRNAME + "/"):
-                    (root / old).unlink(missing_ok=True)
-            except Exception as e:  # noqa: BLE001
-                stats["failed"] += 1
-                print(f"\n  failed: {it['rel_path']} ({e})")
-        if progress:
-            progress(step, total)
+            from photofocus import explain
+            adj, final = it["adj"], it.get("final")
+            stats[kind] += 1
+            code, facts = wb_reason(it, adj)
+            explain.record(conn, it["id"], "wb", code, **facts)
+            if it["kind"] == "raw":
+                code, facts = source_reason(conn, it, adj)
+                explain.record(conn, it["id"], "source", code, **facts)
+            conn.execute(
+                "INSERT OR REPLACE INTO fixes (file_id, out_path, gain_r, gain_b, note, "
+                "fixed_at, adj) VALUES (?,?,?,?,?,?,?)",
+                (it["id"], rel, math.exp(final[0]) if final else None,
+                 math.exp(final[1]) if final else None, note, time.time(), _sig(it, adj)),
+            )
+            conn.commit()
+            made[it["id"]] = rel
+        tick()
+
+    parallel.for_each(lambda it: _write_one(root, it), light, written)
+    parallel.for_each(lambda it: _write_one(root, it), heavy, written, each_gb=ENGINE_GB)
+
+    # A redo can change the output name; don't leave the old copy behind. Done
+    # once everything is written, so a name another photo has just taken over
+    # (photos numbered again) is never removed.
+    taken = set(made.values())
+    for fid, rel in made.items():
+        old = done.get(fid)
+        if old and old != rel and old not in taken and old.startswith(FIXED_DIRNAME + "/"):
+            (root / old).unlink(missing_ok=True)
 
     # Videos are copied as they are, so _fixed/ holds everything worth uploading.
-    for v in videos:
-        step += 1
+    # A few at once: the disk, not the processor, is what they wait for.
+    def copy_video(v):
         src = root / v["rel_path"]
         dest = root / FIXED_DIRNAME / v["rel_path"]
         try:
             if dest.exists() and dest.stat().st_size == src.stat().st_size:
-                stats["videos_skipped"] += 1
-            else:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dest)
-                stats["videos_copied"] += 1
+                return "videos_skipped", None
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
+            return "videos_copied", None
         except OSError as e:
-            stats["failed"] += 1
-            print(f"\n  failed: {v['rel_path']} ({e})")
-        if progress:
-            progress(step, total)
+            return "failed", e
+
+    def copied(v, res):
+        kind, err = res
+        stats[kind] += 1
+        if err is not None:
+            print(f"\n  failed: {v['rel_path']} ({err})")
+        tick()
+
+    parallel.for_each(copy_video, videos, copied, limit=_COPIES_AT_ONCE)
 
     # A clip copied here by an earlier run is taken out again. Only an exact
     # copy goes, and the clip itself is still in the original folder.

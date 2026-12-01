@@ -534,8 +534,39 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
       (35 s). Not tried: a processor with fewer cores, ARM, macOS or Linux
       (the count of cores is read the standard way there, but nothing was
       run), a hard disk or a memory card, files not yet in the file cache.
-      Not part of this: writing corrected copies, still one photo at a time
-      (about 2 s each).
+      Not part of this then: writing corrected copies. Done 2026-11-30, below.
+      Writing copies, auto adjust and TIFF export on several cores (asked by
+      the user: "go parallel wherever possible"), 2026-11-30. `fix.run`
+      estimates every photo's colour on all cores, writes the copies from
+      the camera's picture or a JPEG on all cores, then the full-size
+      conversions (RawTherapee, the built-in converter) as many at once as
+      half the computer's memory holds at 4 GB each (`fix.ENGINE_GB`;
+      RawTherapee measured at 3.6 GB at its peak on a 32 MP CR3; three at
+      once peaked at 7.8 GB). The index is written by the job's thread only;
+      an old copy left by a rename is removed after all are written, so a
+      name another photo has just taken is never removed. Videos are copied
+      4 at once. A scene's colour estimates (editor, auto adjust, TIFF) are
+      made in parallel too. "Auto adjust all" reads 8 photos at once, each
+      worker with its own read-only connection to the index; the face and
+      pose readers (`stance.py`) were one shared reader behind a lock and are
+      now a pool lent out per call. TIFF export uses the memory-limited pool.
+      The editor's previews render up to 6 at once (was 3), fewer on a
+      smaller machine. All of it follows the computer it runs on
+      (`parallel.workers`: cores, and memory for the heavy work, now read on
+      Windows, macOS and Linux); `PHOTOFOCUS_WORKERS=1` puts it back to one
+      at a time. Measured on this second machine (22 logical cores, 32 GB),
+      the same code with `PHOTOFOCUS_WORKERS=1` as "before", by script:
+      the 16 CR3 (source `auto`; 12 camera, 4 RawTherapee): auto adjust 5.6
+      to 3.4 s, copies 67.5 to 32.2 s, 4 TIFFs 52.9 to 31.4 s; krc (82 kept
+      JPEGs): auto adjust 49.3 to 7.9 s, copies 127.4 to 18.4 s. Every copy
+      identical to the byte, the adjustments and notes identical, in both.
+      In the app on the 16 from no index: auto adjust 1.4 s, copies 19 s
+      (52 to 60 s earlier the same day), 4 TIFFs 31 s, nothing left to
+      write. Not parallel, on purpose: uploads (servers and their limits),
+      import from a card (one card reads fastest in order), moving and
+      organising files (quick already). Not tried: a machine with little
+      memory or few cores, macOS and Linux (the memory is read there but
+      nothing was run), a hard disk.
 - [ ] **H. Side-by-side compare.** Two burst frames next to each other with zoom
       locked on the same face.
 - [ ] **I. Blank frames grouped as duplicates.** Two different flat frames (one
@@ -595,6 +626,78 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
       folders); numbering again and undo checked by script on that folder.
       The same day: the layout list showed made-up dates ("2026 / 05"); it
       now shows the folder's earliest photo's date (`first_date`).
+- [x] **Q. Say why** (asked and done 2026-11-30: "the app should tell the
+      owner, in plain words, what it decided about each photo and why").
+      Each stage now records its decision as a code and the figures behind it
+      in a new table `reasons` (one row per photo and topic: `exact`, `near`,
+      `scene`, `cross`, `flag`, `exposure`, `contrast`, `highlights`,
+      `shadows`, `angle`, `wb`, `source`), written by `grouping`, `neardup`,
+      `pick`, `scenes`, `library`, `cull`, `auto` and `fix`. One module,
+      `explain.py`, turns them into sentences, so everything below says the
+      same thing:
+      - A **Why** panel per photo: in Edit (with the Details panel, which was
+        missing there), in the Review viewer (`W`) and under a photo opened
+        from All photos. Each line has its control: Keep this / Set aside /
+        Back to automatic for picks; Undo for a tone value (it moves the
+        slider); Turn off for colour; "Use the camera's picture" for a RAW
+        sent to RawTherapee. Outside Edit those open the editor. What was
+        looked at and left alone is folded under the decisions. A tone line
+        is shown only while the slider still holds the value auto adjust set;
+        a value changed by hand is "You set ...". When a photo got its
+        scene's middle value rather than its own, the sentence says both.
+        Colour and RAW source are worked out live, the way the editor does
+        (`fix.wb_reason`, `fix.source_reason`; `worth_engine` is now
+        `engine_reason`, a code and figures).
+      - "What the scan did" on the Overview and "What auto adjust did" on
+        Edit, replacing the bare counts in the job line; each line's Show
+        narrows All photos or the Edit grid to its photos.
+      - Hover text on every photo of a group on Review, and the group lines
+        rewritten ("Best of 3 shots taken within a second: 179A0989 is kept,
+        because everyone's eyes are open (5 faces), and its faces are the
+        sharpest. The others: 1 much darker, 1 less sharp.").
+      - `WHY.txt` in `_dupes` and `_rejected`: every file there and why, from
+        a new `moves.why` written at the move (the index forgets a moved file
+        at the next scan). Rewritten on move, undo, Put back and reset;
+        removed with an emptied folder; left out of the file counts and of
+        reset's sweep for unrecorded files.
+      - "How Photo Focus decides" (sidebar, and "How is this decided?" on
+        every line): the rules and thresholds from the code, in plain words.
+      Words: brightness on a 0-100 scale, shares as "a fifth", stops as "a
+      third of a stop"; no EV, luma or percentile. Also `level.suggest_why`
+      (what an angle was judged by) and `auto.tone(..., why)`.
+      Run in the app twice on the 16, from no index (`why_steps.py`, in the
+      scratch folder like `dev/app_steps.py`): scan 4.4 / 5.5 s, auto adjust
+      3.6 / 5.4 s (3.6 s before), copies 52 / 60 s (14 photos, 3 by
+      RawTherapee). Screenshots looked at for the Overview card, the viewer
+      panel (best, set aside, kept by hand), the Edit card and its narrowed
+      grid, the editor panel for 7C2A1305, 179A1253, 7C2A1280 and 7C2A1295
+      (after Reset and the editor's own Auto adjust), the help page, All
+      photos, `_dupes`. Undo from the panel on 7C2A1305's Highlights moved the
+      slider to 0 and the panel then said the camera's picture would be used.
+      The summary's "4 RAW photos will be developed from the sensor data"
+      agreed with the copies written (179A1253, 7C2A1280, 7C2A1305, 7C2A1343)
+      until that undo. Sentences read for every photo of the 16 (scripted
+      print), and on krc (193 JPEGs, by script): 60 groups, 111 set aside as
+      before, the reasons 65 less sharp, 31 blinked, 6 a face missing, 5 much
+      darker (flash), 4 eyes unreadable. Hand picks, both ways, a move, Put
+      back and undo checked there too, and an index from before (table
+      dropped, old group lines): the panel falls back to the group line with
+      "Scan again for the full reason", and the summary says to scan again.
+      Fixed on the way: a photo that only got its scene's value was told
+      "the picture was dark overall"; "faces already well lit (39)" against a
+      mark of 40.
+      Not tried: flags on real photos (the 16 and krc have none; only a
+      made-up screenshot, and a made-up black frame, which was grouped with it
+      as a duplicate, item I); exact copies, resized copies, videos, Live
+      Photos and copies in another folder with real files (the sentences
+      exist, unseen); "Back to automatic" and "Turn off" from the panel;
+      the live colour and source in the panel on a folder of thousands (it
+      reads a scene's estimates first, as the editor does). The auto summary
+      counts RAW photos for RawTherapee by exposure and bright areas only, not
+      by the automatic white balance. The editor's own Auto adjust records its
+      reasons when pressed; undone, its lines no longer match the sliders and
+      are not shown, but auto adjust's earlier reasons for that photo are
+      gone.
 - [ ] **O. Looser matching on request.** Repetitive shots that differ too much
       to be grouped (the same subject from other angles) are only caught by
       hand today. Offer a "find more similar shots" strength for the scan, and
@@ -662,7 +765,7 @@ Not part of 1-6, still to do:
       the folder to review, and what has already been moved out.
 - [x] **Details panel.** All of a file's metadata, read with exiftool when
       asked, beside the large viewer (key I) and under a photo in the boxes.
-      Not yet in the colour editor.
+      In the editor too since 2026-11-30 (Q).
 - [x] **Close a folder** from the sidebar.
 - [x] **Reset a folder.** Done 2026-11-28: Clean up > "Reset this folder" puts
       every set-aside and organised file back (newest move first), then removes

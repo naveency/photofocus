@@ -19,6 +19,7 @@ import shutil
 from pathlib import Path
 
 from photofocus.db import DB_DIRNAME
+from photofocus.explain import WHY_NAME
 from photofocus.media import DUPES_DIRNAME, FIXED_DIRNAME, REJECTED_DIRNAME
 
 PARTS = ("cache", "dupes", "rejected", "index")
@@ -44,7 +45,8 @@ def _usage(path: Path) -> tuple[int, int]:
     for p in path.rglob("*"):
         if p.is_file():
             size += p.stat().st_size
-            files += 1
+            # The app's list of why each file is there is not one of the files.
+            files += p.name != WHY_NAME or p.parent != path
     return (size, files)
 
 
