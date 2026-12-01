@@ -303,6 +303,12 @@ Always look at the report before `apply`.
   unchanged.
 - Photos taken within 90 seconds of each other are treated as one scene and share
   most of their correction, so a burst stays consistent.
+- **Faces hold a correction back.** When the camera was on automatic white
+  balance and the faces in its picture look like ordinary skin, the correction
+  is shortened until it moves their colour only a little: a wall of warm cloth
+  behind people can fool the estimate, and the faces would turn grey. A camera
+  preset (Shade, Fluorescent, ...) is not trusted this way, and skin never
+  pushes a correction further.
 - When a shot exists as RAW and JPEG, only the RAW is used.
 
 Developed RAWs get no camera picture style, lens correction or noise reduction, so

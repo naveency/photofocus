@@ -514,6 +514,9 @@ def wb_sentence(code: str, f: dict) -> tuple[str, bool]:
         return ("Colour left as shot: the colour of the light could not be judged (too dark, too bright, or too "
                 "little colour in it)."), False
     if code == "neutral":
+        if f.get("skin_hold") is not None:
+            return ("Colour left as shot: the faces look natural in the camera's colour, so the change the "
+                    "picture seemed to need was held back, as it would have pulled them grey."), False
         return "Colour left as shot: the camera's white balance was already right.", False
     if code == "developed":
         return ("White balance worked out from the sensor data, as this RAW is converted by the app itself."), True
@@ -537,6 +540,11 @@ def wb_sentence(code: str, f: dict) -> tuple[str, bool]:
         how += " A JPEG can only be nudged, so large corrections are held back."
     scene = (f" Evened out with the other {plural(f['scene_n'] - 1, 'photo')} of this scene, so they match."
              if f.get("scene_n", 1) >= 2 else "")
+    if f.get("skin_hold") is not None:
+        whose = ("the faces in it look" if f.get("skin_faces")
+                 else "the faces in the other photos of this scene look")
+        scene += (f" Only {round(f['skin_hold'] * 100)} % of the change the picture seemed to need: {whose} "
+                  "natural in the camera's colour, and more would pull them grey.")
     return f"Colour {what}.{figures}{how}{scene}", True
 
 

@@ -328,6 +328,7 @@ const HELP = [
     'The colour of the light is judged from the picture: from surfaces that look neutral, and from the scene as a whole.',
     'When the camera was on automatic white balance, its choice is trusted and corrected only 60 % of the way. When it was set to a fixed setting (daylight, tungsten, a temperature), the setting is ignored and the picture judged afresh.',
     'A JPEG, including the camera\'s own picture inside a RAW, can only be nudged: corrections are held back. Photos taken together share most of their correction, so a burst does not change colour from frame to frame.',
+    'Faces are a check. When the camera was on automatic white balance and the faces in its picture look like ordinary skin, the correction is cut short before it would pull them grey or cold: a strongly coloured backdrop can fool the judgement, the faces show it. Skin only ever holds a correction back, never adds one.',
     'The "White balance correction" slider in Edit sets how much of the correction is used; "Turn off" in the Why panel sets it to none.']],
   ['raw', 'RAW: the camera\'s picture or the sensor data', [
     'Every RAW holds a full-size picture made by the camera. Using it is quick and keeps the camera\'s colour and noise reduction.',

@@ -278,6 +278,67 @@ its per-photo hand work. Items 1-6 are that plan, in order (noted 2026-11-28).
 - [ ] **6. Face-aware corrections.** Expose for faces and protect skin tones when
       correcting white balance (faces are already detected); subject and sky
       masks from a local model later.
+      Exposing for faces is done under item 3 (exposure and shadows judged on
+      faces). Skin and white balance done 2026-12-01 (asked by the user; the
+      owner agreed beforehand: main faces only, skin only holds a correction
+      back and never pushes one, bursts share the decision, masks later and
+      separately). Measured first (`dev/skin_measure.py`) on copies of all six
+      shoots: the main faces' skin in CIELAB, as the camera made it and after
+      the automatic white balance, about 1,140 photos with faces. Skin hue in
+      the camera's colour is 47-50 degrees in every shoot. What the correction
+      does to it: Thanksgiving, jla, Dallas, riverside, the Takeout barely
+      move it; krc (flash, a wall of pink, orange and gold cloth behind
+      everyone) loses a quarter of its colour on all 46 photos shot on Auto
+      (chroma 38 to 28: faces paler and greyer side by side, every one of five
+      looked at), and its 34 shot on Fluorescent go from magenta to grey.
+      Two rules tried and dropped, by simulation on those figures and sheets:
+      (a) *keep skin inside a normal range* (hue 30-68, saturation range):
+      what it caught outside krc were bad readings (a flower taken for a
+      face, a face behind arms, a tiny bright face) and it held back
+      7C2A1697, where the full correction is right (grass the Shade preset
+      made yellow); krc's Auto photos stay "in range", so it missed them.
+      (b) *move skin no more than 6 for every photo*: right for krc, wrong
+      for riverside, where 20 photos shot on Shade in sunshine need their
+      full cooling (looked at: held back they stay too warm).
+      What was kept (`skin.py`): only when the camera chose its own white
+      balance, and the main faces read as ordinary skin (hue 35-62, chroma
+      0.3-0.9 of lightness, lightness 20-80, chroma 8 or more), the automatic
+      correction is shortened along its own direction until the faces' colour
+      moves no more than 6 (a*, b*). A preset is no evidence: it may be what
+      is wrong. The share kept is evened out like the correction itself
+      (`fix._hold_for_skin`): three quarters the scene's middle value, one
+      quarter the burst's (frames 3 s apart or less); photos without faces
+      take their scene's. Skin is read from the picture the estimate already
+      loads (about 1500 px for a camera JPEG), so the cost is the face
+      detection only. The Why panel says "Only 48 % of the change the picture
+      seemed to need: the faces in it look natural in the camera's colour,
+      and more would pull them grey." Not shown for a RAW the app develops
+      itself (no camera picture to judge by).
+      Run with the real code on the six scanned copies (`dev/skin_check.py`):
+      held back / kept: krc 44 / 82 (to 47-90 %, middle 55 %; 10 without
+      faces of their own), Dallas 4 / 16 (80-93 %), Takeout 24 / 822 (72-97 %),
+      Thanksgiving 1 / 111 (93 %), jla 0 / 13, riverside 0 / 215; no photo's
+      colour changed without a hold. Sheets of the held-back photos in every
+      folder looked at: in krc the held-back version is the best of the three
+      (camera's, full, held back), elsewhere it sits between the two and
+      nothing looked worse. Time to work out the white balance of a whole
+      folder: Takeout 41.2 s to 62.5 s (822 photos); one earlier run took
+      1026 s and did not happen again, run alone, nor in batches of 200 or
+      of one photo (cause not found; a busy machine is the guess). In the app
+      from no index: the 16 representative photos, the whole flow, copies in
+      33.6 s, 4 by RawTherapee, nothing left to write, unchanged (none of the
+      16 is held back); krc, scan 27.9 s, auto adjust 10 s, 82 copies 21.7 s,
+      nothing left to write, the copies recorded with the held-back values
+      (179A0950: red -0.32 / blue +0.23 to -0.15 / +0.11) and the
+      Fluorescent ones untouched, the Why panel showing the sentence above,
+      index sound.
+      Copies written before this keep their colour: a folder's copies are
+      redone when their adjustments change, not when the automatic white
+      balance does. Not done: the krc photos shot on Fluorescent (magenta
+      faces made grey); shortening cannot help them, they would need warmth
+      added, which skin was agreed not to do. Not tried: very light or very
+      dark skin beyond these shoots (the reading's range was set on them), a
+      shoot with mixed light from two sides, other face detectors' misses.
 
 Improvements to tackle one by one (agreed 2026-11-28), in this order:
 

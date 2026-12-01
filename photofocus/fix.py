@@ -268,10 +268,11 @@ def wb_reason(it: dict, adj: dict | None = None) -> tuple[str, dict]:
         return ("mono" if "monochrome" in (it.get("note") or "") else "unjudged"), {}
     final = it.get("final") or (0.0, 0.0)
     r, b = adj["amount"] * final[0], adj["amount"] * final[1]
+    held = {"skin_hold": it["skin_hold"], "skin_faces": "skin_own" in it} if "skin_hold" in it else {}
     if max(abs(r), abs(b)) < _NEGLIGIBLE:
-        return "neutral", {}
+        return "neutral", held
     return "corrected", {"r": r, "b": b, "auto_wb": is_auto_wb(it.get("wb_mode")), "wb_mode": it.get("wb_mode"),
-                         "jpeg": it["kind"] != "raw", "scene_n": it.get("scene_n", 1)}
+                         "jpeg": it["kind"] != "raw", "scene_n": it.get("scene_n", 1), **held}
 
 
 def engine_bound(conn, file_ids) -> list[int]:
@@ -482,6 +483,53 @@ def _settle(scene: list[dict]) -> None:
                                 for m, o in zip(med, own))
         else:
             it["final"] = own
+    _hold_for_skin(scene, len(known))
+
+
+SKIN_BURST = 3.0   # seconds: frames no further apart than this share how far skin holds them back
+
+
+def _hold_for_skin(scene: list[dict], known: int) -> None:
+    """Shorten the automatic correction where it would pull ordinary-looking
+    faces away from the colour the camera gave them (skin.py). The light is the
+    scene's, so like the correction itself the share kept is the scene's middle
+    value, three quarters, and the burst's, one quarter: frames seconds apart
+    show the same people in the same light, and a face found in one frame and
+    missed in the next must not change its colour. Photos without faces take
+    their scene's and burst's share. Sets `skin_hold` (the share, below 1) and
+    `skin_own` (the photo's own, when it had faces to judge by)."""
+    from photofocus import skin
+
+    for it in scene:
+        it.pop("skin_hold", None)
+        it.pop("skin_own", None)
+        if it.get("final") is not None and not it.get("develop") and it.get("skin") is not None:
+            own = skin.hold(it["skin"], it["final"])
+            if own is not None:
+                it["skin_own"] = own
+    judged = [it["skin_own"] for it in scene if "skin_own" in it]
+    if not judged:
+        return
+    whole = float(np.median(judged))
+    bursts: list[list[dict]] = []
+    for it in sorted(scene, key=lambda x: (x["t"] is None, x["t"] or 0.0)):
+        prev = bursts[-1][-1] if bursts else None
+        if (prev is not None and it["t"] is not None and prev["t"] is not None
+                and it["t"] - prev["t"] <= SKIN_BURST):
+            bursts[-1].append(it)
+        else:
+            bursts.append([it])
+    for burst in bursts:
+        mine = [it["skin_own"] for it in burst if "skin_own" in it]
+        share = float(np.median(mine)) if mine else whole
+        t = SCENE_WEIGHT * whole + (1 - SCENE_WEIGHT) * share if known >= 2 else share
+        t = round(t * 40) / 40
+        if t >= 1.0:
+            continue
+        for it in burst:
+            if it.get("final") is not None and not it.get("develop"):
+                it["final"] = (it["final"][0] * t, it["final"][1] * t)
+                it["skin_hold"] = t
 
 
 # --- RAW ---------------------------------------------------------------------
@@ -589,22 +637,33 @@ def _develop_raw(src: Path, dest: Path, target: tuple[float, float],
 
 # --- JPEG and other ordinary images -----------------------------------------
 
-def _estimate_image(path: Path, auto: bool, strength: float):
+def _estimate_image(path: Path, auto: bool, strength: float, orientation: int | None = None):
     """Relative correction for an ordinary image as (log red gain, log blue gain),
-    a note, and the baseline, which for a relative correction is no change."""
+    a note, the baseline, which for a relative correction is no change, and the
+    colour of the faces' skin (skin.reading) when the camera chose its own white
+    balance. `orientation` turns a RAW's preview upright, which carries none of
+    its own; an ordinary image is turned by its own tag."""
+    from PIL import ImageOps
+
+    from photofocus import skin
+
     with Image.open(path) as im:
         im.draft("RGB", (768, 768))
-        small = im.convert("RGB")
-        small.thumbnail((512, 512))
-        lin = _srgb_to_linear(np.asarray(small, dtype=np.float32) / 255.0)
+        full = im.convert("RGB")
+        upright = (full.transpose(imaging._ORIENT[orientation]) if orientation in imaging._ORIENT
+                   else full if orientation is not None else ImageOps.exif_transpose(im).convert("RGB"))
+    small = full.copy()
+    small.thumbnail((512, 512))
+    lin = _srgb_to_linear(np.asarray(small, dtype=np.float32) / 255.0)
     if _is_monochrome(lin):
-        return None, "monochrome, copied unchanged", (0.0, 0.0)
+        return None, "monochrome, copied unchanged", (0.0, 0.0), None
     est = estimate_log_gains(lin)
     if est is None:
-        return None, "could not estimate, copied unchanged", (0.0, 0.0)
+        return None, "could not estimate, copied unchanged", (0.0, 0.0), None
     k = strength if auto else 1.0
-    return (est[0] * k, est[1] * k), ("camera auto WB, refined" if auto
-                                      else "camera WB setting corrected (limited: JPEG)"), (0.0, 0.0)
+    return ((est[0] * k, est[1] * k), ("camera auto WB, refined" if auto
+                                       else "camera WB setting corrected (limited: JPEG)"), (0.0, 0.0),
+            skin.reading(upright) if auto else None)
 
 
 def _apply_gains(rgb: Image.Image, gains: tuple[float, float]) -> Image.Image:
@@ -879,23 +938,25 @@ PREVIEW_EDGE = 2048  # long edge of the corrected copy the report viewer shows
 
 
 def _estimate(root: Path, it: dict, strength: float):
-    """(estimate, note, baseline) for a shot, from the pixels `fix` will use."""
+    """(estimate, note, baseline, skin) for a shot, from the pixels `fix` will
+    use. A RAW the app develops itself has no skin reading: its correction
+    starts from the sensor data, not from a picture the camera made."""
     auto = is_auto_wb(it["wb_mode"])
     if it.get("develop"):
-        return _estimate_raw(root / it["rel_path"], auto, strength)
+        return (*_estimate_raw(root / it["rel_path"], auto, strength), None)
     if it["kind"] != "raw":
         return _estimate_image(root / it["rel_path"], auto, strength)
     pv = _raw_preview(root, it)   # a reduced copy of the camera's JPEG
     if pv is None:
         raise RuntimeError("no preview in the RAW")
-    est, note, base = _estimate_image(pv, auto, strength)
+    est, note, base, skin = _estimate_image(pv, auto, strength, it.get("orientation") or 1)
     return est, note.replace("copied unchanged", "camera's JPEG used as it is").replace(
-        "(limited: JPEG)", "(limited: camera's JPEG)"), base
+        "(limited: JPEG)", "(limited: camera's JPEG)"), base, skin
 
 
 def _ensure_estimates(root: Path, scene: list[dict], strength: float) -> None:
     def found(x, res):
-        x["est"], x["note"], x["base"] = res
+        x["est"], x["note"], x["base"], x["skin"] = res
 
     parallel.for_each(lambda x: _estimate_safe(root, x, strength), [x for x in scene if "est" not in x], found)
     _settle(scene)
@@ -1175,7 +1236,7 @@ def _estimate_safe(root: Path, it: dict, strength: float):
     try:
         return _estimate(root, it, strength)
     except Exception as e:  # noqa: BLE001
-        return None, f"unreadable: {e}", (0.0, 0.0)
+        return None, f"unreadable: {e}", (0.0, 0.0), None
 
 
 def _write_one(root: Path, it: dict) -> tuple:
@@ -1266,7 +1327,7 @@ def run(conn, root: Path, strength: float = AWB_STRENGTH, force: bool = False,
             todo.append(it)
 
     def estimated(it, found):
-        it["est"], it["note"], it["base"] = found
+        it["est"], it["note"], it["base"], it["skin"] = found
         if it["est"] is None and it["note"].startswith("unreadable: "):
             it["error"] = True
         tick()
