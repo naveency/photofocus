@@ -49,6 +49,12 @@ const S = {
   whyOpen: true,       // the Why panel beside a large photo in the Review viewer
   allIds: null,        // All photos narrowed to some photos: { ids, label } (from a summary line)
   editIds: null,       // the same for the Edit tab's grid
+  // Where the user was on each tab of the open folder, for coming back to it:
+  place: {},           // how far down each screen was scrolled
+  shownKey: null,      // the screen shown now ('duplicates', 'colour', 'colour:editor', ...)
+  restoreTo: null,     // a scroll still to give back once the screen's photos are in
+  lastEdit: null,      // the photo open in the editor when the Edit tab was left
+  wantEdit: null,      // that photo, to open again once the Edit tab's photos are in
 };
 
 async function api(path, body) {
@@ -478,6 +484,9 @@ async function selectFolder(path) {
   S.summary = S.groups = S.photos = S.all = S.dest = null;
   S.editing = null;
   S.filter = 'all';
+  S.place = {}; S.shownKey = null; S.restoreTo = null;
+  S.wantEdit = S.lastEdit = null;
+  S.allIds = S.editIds = null;
   S.stamp = Date.now();
   S.opening = null;
   renderFolders();
@@ -560,10 +569,47 @@ function render() {
       h('button', { class: 'btn primary', onclick: () => startJob('scan') }, 'Scan this folder')));
     return;
   }
+  // Back on the Edit tab: the photo that was open there, once the photos are in.
+  if (S.tab === 'colour' && S.photos && S.wantEdit) {
+    const i = S.photos.findIndex((x) => x.file_id === S.wantEdit);
+    S.editing = i >= 0 ? i : null;
+    S.wantEdit = null;
+  }
+  // Each screen keeps its place: leaving one notes how far down it was, coming
+  // back scrolls there again once its photos are in.
+  const key = S.tab === 'colour' && S.editing !== null ? 'colour:editor' : S.tab;
+  if (S.shownKey !== key) {
+    if (S.shownKey && S.restoreTo === null) S.place[S.shownKey] = view.scrollTop;
+    S.shownKey = key;
+    S.restoreTo = S.place[key] || 0;
+  }
   ({ overview: viewOverview, photos: viewPhotos, duplicates: viewDuplicates, colour: viewColour, upload: viewUpload, cleanup: viewCleanup })[S.tab](view);
+  const ready = { photos: S.all, duplicates: S.groups, colour: S.photos, upload: S.dest }[S.tab] !== null;
+  if (S.restoreTo !== null && ready) { restoreScroll(view, S.restoreTo); S.restoreTo = null; }
+}
+
+// Scroll a page back to where it was. The grids add photos as they come into
+// view, so the place may only exist after a few more have been added: keep
+// asking for it, frame by frame, until it is reached or the user scrolls.
+let restoreToken = 0;
+function restoreScroll(view, top) {
+  const token = ++restoreToken;
+  if (!top) return;
+  let tries = 0;
+  const step = () => {
+    if (token !== restoreToken) return;
+    view.scrollTop = top;
+    if (view.scrollTop >= top - 1 || ++tries > 300) return;
+    requestAnimationFrame(step);
+  };
+  step();
 }
 
 function setTab(tab) {
+  if (S.tab === 'colour' && tab !== 'colour') {
+    S.lastEdit = S.editing !== null && S.photos && S.photos[S.editing] ? S.photos[S.editing].file_id : null;
+  }
+  if (tab === 'colour' && S.tab !== 'colour') S.wantEdit = S.lastEdit || null;
   S.tab = tab;
   S.editing = null;
   if (tab === 'duplicates') {
@@ -574,8 +620,8 @@ function setTab(tab) {
       api('/api/option', { root: S.root, key: 'reviewed', value: '1' }).catch(() => {});
     }
   }
-  if (tab === 'colour') { S.photos = null; S.editIds = null; }
-  if (tab === 'photos') { S.all = null; S.allIds = null; }
+  if (tab === 'colour') S.photos = null;
+  if (tab === 'photos') S.all = null;
   refresh();
 }
 
@@ -1091,6 +1137,7 @@ async function loadAll() {
 }
 
 async function openInEditor(fileId) {
+  S.wantEdit = null;
   S.tab = 'colour';
   S.photos = null;
   await loadPhotos();
@@ -1153,7 +1200,7 @@ function viewPhotos(view) {
       [['time', 'Sort: time taken'], ['name', 'Sort: name'], ['size', 'Sort: largest first'], ['iso', 'Sort: highest ISO first']], 'Order'),
     h('span', { class: 'muted small-text' },
       `${shown.length} of ${plural(S.all.length, 'file')} · ${bytes(shown.reduce((n, p) => n + p.size, 0))}. ` +
-      'Click a photo to see it large; tick photos to keep or set aside several at once.'));
+      'Click a photo to see it full screen and step through with the arrow keys; tick photos to keep or set aside several at once.'));
 
   // Ticked photos can be kept or set aside by hand, whether or not the scan
   // found them similar to anything.
@@ -1185,24 +1232,9 @@ function viewPhotos(view) {
       onclick: () => exportTiff([...S.allSel]),
     }, 'Export 16-bit TIFF…') : null);
 
-  const large = (p) => {
-    const kept = !isAside(p) && p.kind !== 'video';
-    const facts = [WHERE_TAG[p.where][1], p.camera, p.iso ? `ISO ${p.iso}` : null, bytes(p.size),
-      p.copy === 'corrected' ? 'copy colour-corrected' : p.copy === 'as_shot' ? 'copy left as shot' : null, p.look]
-      .filter(Boolean).join(' · ');
-    ask({
-      title: p.rel_path, wide: true, ok: kept ? 'Edit' : 'Close', info: !kept,
-      body: h('div', {},
-        p.kind === 'video'
-          ? h('video', { class: 'aside-large', controls: true, src: isAside(p) ? asideFileUrl(p.move_id) : fileUrl(p.file_id) })
-          : h('img', { class: 'aside-large', alt: '', src: isAside(p) ? imgUrl('aside-view', p.move_id) : imgUrl('view', p.file_id) }),
-        h('p', { class: 'muted small-text' }, facts),
-        isAside(p)
-          ? (p.why ? h('div', { class: 'why' }, h('div', { class: 'why-head' }, 'Why it was set aside'), h('div', { class: 'why-text' }, p.why)) : null)
-          : h('div', { class: 'why-fold' }, h('div', { class: 'why-head' }, 'Why'), whyBox(p.file_id, { leave: closeModal })),
-        infoSection(isAside(p) ? { move: p.move_id } : { id: p.file_id })),
-    }).then((yes) => { if (yes && kept) openInEditor(p.file_id); });
-  };
+  // A photo clicked opens the browser on what the grid shows, in its order;
+  // closing it comes back here with that photo in view.
+  const large = (p) => openBrowser(shown, shown.indexOf(p), (fileId) => { S.allFocus = fileId; render(); });
 
   const grid = h('div', { class: 'grid' });
   const onlyBar = S.allIds ? h('div', { class: 'only-bar' },
@@ -1227,7 +1259,7 @@ function viewPhotos(view) {
           for (const b of [...bar.querySelectorAll('button')].slice(1)) b.disabled = !S.allSel.size;
         },
       }) : null;
-      grid.insertBefore(h('div', { class: `shot${S.allSel.has(p.file_id) ? ' ticked' : ''}`, title: p.rel_path, onclick: () => large(p) },
+      grid.insertBefore(h('div', { class: `shot${S.allSel.has(p.file_id) ? ' ticked' : ''}`, title: p.rel_path, 'data-id': p.file_id, onclick: () => large(p) },
         pic,
         playMark(p.kind === 'video'),
         tick,
@@ -1248,6 +1280,14 @@ function viewPhotos(view) {
   grid.append(sentinel);
   more();
   watcher.observe(sentinel);
+  // Back from the browser: the photo last looked at, in view.
+  if (S.allFocus) {
+    const at = shown.findIndex((p) => p.file_id === S.allFocus);
+    S.allFocus = null;
+    while (at >= 0 && next <= at && next < shown.length) more();
+    const el = at >= 0 ? grid.children[at] : null;
+    if (el) el.scrollIntoView({ block: 'center' });
+  }
 }
 
 // ---------------------------------------------------------------- duplicates
@@ -1526,9 +1566,14 @@ async function setRole(g, members, role) {
 }
 
 // ---------------------------------------------------------------- viewer
-const V = { groups: [], gi: 0, mi: 0 };
+// One large photo at a time over the whole window. Two ways in: the Review
+// tab's groups (left and right go through a group and on to the next, up and
+// down jump a group), and All photos (left and right go through the photos in
+// the order the grid shows them).
+const V = { mode: 'groups', groups: [], gi: 0, mi: 0, list: [], li: 0, changed: false, tidy: () => {} };
 
 function openViewer(groups, g, m) {
+  V.mode = 'groups';
   V.groups = groups;
   V.gi = groups.indexOf(g);
   V.mi = g.members.indexOf(m);
@@ -1536,29 +1581,98 @@ function openViewer(groups, g, m) {
   renderViewer();
 }
 
+/** All photos: browse `list` (as the grid shows it) from photo `i`. */
+function openBrowser(list, i, tidy) {
+  V.mode = 'list';
+  V.list = list;
+  V.li = i;
+  V.changed = false;
+  V.tidy = tidy || (() => {});
+  $('viewer').hidden = false;
+  renderViewer();
+}
+
 function closeViewer() {
   $('viewer').hidden = true;
   $('viewer-video').pause();
+  $('viewer-video').removeAttribute('src');
+  if (V.mode === 'list') {
+    const p = V.list[V.li];
+    if (V.changed) {
+      // What was kept or set aside here shows on every tab.
+      S.groups = S.photos = null;
+      loadLibrary().catch(() => {});
+    }
+    V.tidy(p && p.file_id, V.changed);
+    return;
+  }
   const el = groupEls.get((V.groups[V.gi] || {}).id);
   if (el) el.scrollIntoView({ block: 'center' });
 }
 
+// The large picture of a file of All photos, and its small one.
+const largeOf = (p) => (isAside(p) ? imgUrl('aside-view', p.move_id) : imgUrl('view', p.file_id));
+const smallOf = (p) => (isAside(p) ? imgUrl('aside', p.move_id) : imgUrl('thumb', p.file_id));
+
+// The neighbours' large pictures are fetched while this one is looked at,
+// so the next step shows at once. A few are kept, the rest let go.
+const preloaded = new Map();
+function preload(urls) {
+  for (const u of urls) {
+    if (!u || preloaded.has(u)) continue;
+    const im = new Image();
+    im.decoding = 'async';
+    im.src = u;
+    preloaded.set(u, im);
+  }
+  while (preloaded.size > 12) preloaded.delete(preloaded.keys().next().value);
+}
+
+/** Show a picture or a video on the stage. A picture replaces the one shown
+ * only once it has arrived, so stepping never flashes an empty screen. */
+let stageToken = 0;
+function showOnStage(kind, src, poster) {
+  const img = $('viewer-img'), vid = $('viewer-video');
+  const token = ++stageToken;
+  $('viewer-stage').classList.remove('zoom');
+  vid.pause();
+  if (kind === 'video') {
+    img.hidden = true; vid.hidden = false;
+    vid.poster = poster || '';
+    vid.src = src;
+    return;
+  }
+  vid.hidden = true; vid.removeAttribute('src');
+  if (img.hidden) img.removeAttribute('src');   // coming from a video: nothing old to keep up
+  const probe = new Image();
+  probe.onload = probe.onerror = () => {
+    if (token !== stageToken) return;   // stepped on meanwhile
+    img.src = src;
+    img.hidden = false;
+  };
+  probe.src = src;
+}
+
 function renderViewer() {
+  if (V.mode === 'list') { renderBrowser(); return; }
+  $('viewer-edit').hidden = true;
+  $('viewer-prev').disabled = $('viewer-next').disabled = false;
   const g = V.groups[V.gi];
   if (!g) { closeViewer(); return; }
   V.mi = Math.max(0, Math.min(V.mi, g.members.length - 1));
   const m = g.members[V.mi];
-  const img = $('viewer-img'), vid = $('viewer-video');
-  $('viewer-stage').classList.remove('zoom');
-  vid.pause();
-  if (m.file_kind === 'video') {
-    img.hidden = true; vid.hidden = false;
-    vid.poster = imgUrl('thumb', m.file_id);
-    vid.src = fileUrl(m.file_id);
-  } else {
-    vid.hidden = true; vid.removeAttribute('src'); img.hidden = false;
-    img.src = imgUrl('view', m.file_id);
-  }
+  showOnStage(m.file_kind === 'video' ? 'video' : 'photo',
+    m.file_kind === 'video' ? fileUrl(m.file_id) : imgUrl('view', m.file_id), imgUrl('thumb', m.file_id));
+  // The photos either side, across into the next and previous group too.
+  const at = (gi, mi) => {
+    const x = V.groups[gi] && V.groups[gi].members[mi];
+    return x && x.file_kind !== 'video' ? imgUrl('view', x.file_id) : null;
+  };
+  const nextG = (V.gi + 1) % V.groups.length, prevG = (V.gi - 1 + V.groups.length) % V.groups.length;
+  preload([
+    V.mi + 1 < g.members.length ? at(V.gi, V.mi + 1) : at(nextG, 0),
+    V.mi > 0 ? at(V.gi, V.mi - 1) : at(prevG, V.groups[prevG].members.length - 1),
+  ]);
   const dims = m.width && m.height ? ` · ${m.width}×${m.height}` : '';
   $('viewer-cap').replaceChildren(
     familyMark(g.category), ' ',
@@ -1588,6 +1702,56 @@ function renderViewer() {
   if (sel) sel.scrollIntoView({ block: 'nearest', inline: 'center' });
 }
 
+const WHERE_STRIP = { kept: 'keeper', marked: 'move', dupes: 'aside', rejected: 'aside' };
+
+function renderBrowser() {
+  const list = V.list;
+  if (!list.length) { closeViewer(); return; }
+  V.li = Math.max(0, Math.min(V.li, list.length - 1));
+  const p = list[V.li];
+  const aside = isAside(p), video = p.kind === 'video';
+  showOnStage(video ? 'video' : 'photo',
+    video ? (aside ? asideFileUrl(p.move_id) : fileUrl(p.file_id)) : largeOf(p), smallOf(p));
+  preload([1, -1, 2].map((d) => list[V.li + d]).filter((x) => x && x.kind !== 'video').map(largeOf));
+  $('viewer-prev').disabled = V.li === 0;
+  $('viewer-next').disabled = V.li === list.length - 1;
+
+  const facts = [p.camera, p.iso ? `ISO ${p.iso}` : null, bytes(p.size),
+    p.copy === 'corrected' ? 'copy colour-corrected' : p.copy === 'as_shot' ? 'copy left as shot' : null, p.look]
+    .filter(Boolean).join(' · ');
+  const [cls, label] = WHERE_TAG[p.where];
+  $('viewer-cap').replaceChildren(
+    h('b', {}, `${V.li + 1} of ${list.length}`), ' · ',
+    h('span', { class: `tag ${cls}` }, label), ` ${p.rel_path} · ${facts}`);
+
+  $('viewer-keep').disabled = $('viewer-move').disabled = aside;
+  $('viewer-keep').classList.toggle('on', p.where === 'kept');
+  $('viewer-move').classList.toggle('on', p.where === 'marked');
+  $('viewer-edit').hidden = false;
+  $('viewer-edit').disabled = aside || video;
+
+  $('viewer-why-btn').classList.toggle('on', S.whyOpen);
+  $('viewer-why').hidden = !S.whyOpen;
+  if (S.whyOpen) {
+    $('viewer-why').replaceChildren(...(aside
+      ? [h('div', { class: 'why-head' }, 'Why it was set aside'), h('div', { class: 'why-text' }, p.why || 'Nothing recorded.')]
+      : [h('div', { class: 'why-head' }, 'Why'), whyBox(p.file_id, { role: (role) => viewerRole(role), leave: closeViewer })]));
+  }
+  $('viewer-info-btn').classList.toggle('on', S.info);
+  $('viewer-info').hidden = !S.info;
+  if (S.info) fillInfo($('viewer-info'), aside ? { move: p.move_id } : { id: p.file_id });
+
+  // The strip: the photos around this one, in the grid's order.
+  const from = Math.max(0, V.li - 25), to = Math.min(list.length, V.li + 26);
+  $('viewer-strip').replaceChildren(...list.slice(from, to).map((x, k) => h('img', {
+    src: smallOf(x), title: x.rel_path,
+    class: `${WHERE_STRIP[x.where] || ''}${from + k === V.li ? ' sel' : ''}`,
+    onclick: () => { V.li = from + k; renderViewer(); },
+  })));
+  const sel = $('viewer-strip').children[V.li - from];
+  if (sel) sel.scrollIntoView({ block: 'nearest', inline: 'center' });
+}
+
 function toggleViewerWhy() {
   S.whyOpen = !S.whyOpen;
   renderViewer();
@@ -1599,6 +1763,11 @@ function toggleViewerInfo() {
 }
 
 function viewerStep(n) {
+  if (V.mode === 'list') {
+    const i = Math.max(0, Math.min(V.li + n, V.list.length - 1));
+    if (i !== V.li) { V.li = i; renderViewer(); }
+    return;
+  }
   const g = V.groups[V.gi];
   V.mi += n;
   if (V.mi >= g.members.length) { V.gi = (V.gi + 1) % V.groups.length; V.mi = 0; }
@@ -1609,13 +1778,37 @@ function viewerStep(n) {
   renderViewer();
 }
 function viewerJump(n) {
+  if (V.mode === 'list') return;   // one list: up and down have nowhere else to go
   V.gi = (V.gi + n + V.groups.length) % V.groups.length;
   V.mi = 0;
   renderViewer();
 }
-function viewerRole(role) {
+function viewerEnd(last) {
+  if (V.mode === 'list') V.li = last ? V.list.length - 1 : 0;
+  else { V.gi = last ? V.groups.length - 1 : 0; V.mi = 0; }
+  renderViewer();
+}
+async function viewerRole(role) {
+  if (V.mode === 'list') {
+    const p = V.list[V.li];
+    if (!p || isAside(p) || (p.where === 'marked') === (role === 'move')) return;
+    if (busy()) { toast('Wait for the current job to finish, or stop it.'); return; }
+    try { await api('/api/role', { root: S.root, file_ids: [p.file_id], role }); } catch (e) { toast(e.message); return; }
+    p.where = role === 'move' ? 'marked' : 'kept';
+    p.by_hand = true;
+    V.changed = true;
+    if (!$('viewer').hidden && V.list[V.li] === p) renderViewer();
+    return;
+  }
   const g = V.groups[V.gi], m = g.members[V.mi];
   if (!m.moved && (m.role === 'move') !== (role === 'move')) setRole(g, [m], role);
+}
+function viewerEdit() {
+  if (V.mode !== 'list') return;
+  const p = V.list[V.li];
+  if (!p || isAside(p) || p.kind === 'video') return;
+  closeViewer();
+  openInEditor(p.file_id);
 }
 
 // ---------------------------------------------------------------- edit
@@ -1712,6 +1905,14 @@ function viewColour(view) {
   grid.append(sentinel);
   more();
   watcher.observe(sentinel);
+  // Back from the browser: the photo last looked at, in view.
+  if (S.allFocus) {
+    const at = shown.findIndex((p) => p.file_id === S.allFocus);
+    S.allFocus = null;
+    while (at >= 0 && next <= at && next < shown.length) more();
+    const el = at >= 0 ? grid.children[at] : null;
+    if (el) el.scrollIntoView({ block: 'center' });
+  }
 }
 
 function viewEditor(view) {
@@ -1928,8 +2129,8 @@ function viewEditor(view) {
     h('div', { class: 'editor-panel' },
       h('div', { class: 'editor-row' },
         h('button', { class: 'btn', onclick: () => go(null) }, '← All photos'),
-        h('button', { class: 'btn', disabled: index === 0, onclick: () => go(index - 1) }, 'Previous'),
-        h('button', { class: 'btn', disabled: index === S.photos.length - 1, onclick: () => go(index + 1) }, 'Next')),
+        h('button', { id: 'edit-prev', class: 'btn', title: 'Previous photo (left arrow)', disabled: index === 0, onclick: () => go(index - 1) }, '‹ Previous'),
+        h('button', { id: 'edit-next', class: 'btn', title: 'Next photo (right arrow)', disabled: index === S.photos.length - 1, onclick: () => go(index + 1) }, 'Next ›')),
       h('div', {}, h('b', {}, p.rel_path),
         h('div', { class: 'muted small-text' }, `${index + 1} of ${S.photos.length} · ${p.kind === 'raw' ? 'RAW' : 'photo'} · ${wb}`)),
       h('div', { class: 'editor-row' }, auto),
@@ -1967,6 +2168,8 @@ function viewEditor(view) {
       infoSection({ id: p.file_id }))));
   show();
   develop();
+  preload([index + 1, index - 1].map((i) => S.photos[i]).filter(Boolean)
+    .map((q) => imgUrl('fixed', q.file_id, { edge: 1400, adj: JSON.stringify({ ...defaults, ...(q.adj || {}) }) })));
 }
 
 // ---------------------------------------------------------------- clean up
@@ -2247,6 +2450,10 @@ window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') ($('modal-cancel').hidden ? $('modal-ok') : $('modal-cancel')).click();
     return;
   }
+  // Typing in a box, or moving a slider by keyboard: the keys are theirs.
+  const t = e.target;
+  if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable
+    || (t.tagName === 'INPUT' && t.type !== 'checkbox' && t.type !== 'button'))) return;
   if (!$('viewer').hidden) {
     const k = e.key;
     if (k === 'Escape') closeViewer();
@@ -2254,6 +2461,9 @@ window.addEventListener('keydown', (e) => {
     else if (k === 'ArrowLeft') viewerStep(-1);
     else if (k === 'ArrowDown' || k === 'PageDown') viewerJump(1);
     else if (k === 'ArrowUp' || k === 'PageUp') viewerJump(-1);
+    else if (k === 'Home') viewerEnd(false);
+    else if (k === 'End') viewerEnd(true);
+    else if (k === 'e' || k === 'E') viewerEdit();
     else if (k === 'i' || k === 'I') toggleViewerInfo();
     else if (k === 'w' || k === 'W') toggleViewerWhy();
     else if (k === 'k' || k === 'K') viewerRole('keeper');
@@ -2262,7 +2472,21 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     return;
   }
-  if (e.key === 'Escape' && S.tab === 'colour' && S.editing !== null) { S.editing = null; render(); }
+  if (S.tab === 'colour' && S.editing !== null) {
+    // The editor: the arrow keys do what its Previous and Next buttons do.
+    const press = (id) => { const b = $(id); if (b && !b.disabled) b.click(); };
+    if (e.key === 'Escape') { S.editing = null; render(); }
+    else if (e.key === 'ArrowRight') press('edit-next');
+    else if (e.key === 'ArrowLeft') press('edit-prev');
+    else return;
+    e.preventDefault();
+  }
+});
+
+// A slider let go of with the mouse gives the arrow keys back to the page,
+// so they go on to the next photo rather than nudging the slider.
+document.addEventListener('pointerup', (e) => {
+  if (e.target && e.target.type === 'range') e.target.blur();
 });
 
 async function init() {
@@ -2273,12 +2497,16 @@ async function init() {
   $('job-stop').onclick = () => S.job && S.job.id && api('/api/job/cancel', { id: S.job.id }).catch(() => {});
   $('job-close').onclick = () => { S.job = null; renderJob(); };
   $('viewer-close').onclick = closeViewer;
+  $('view').addEventListener('wheel', () => { restoreToken += 1; }, { passive: true });
   $('viewer-info-btn').onclick = toggleViewerInfo;
   $('viewer-why-btn').onclick = toggleViewerWhy;
   $('how').onclick = () => showHelp();
   $('help').onclick = (e) => { if (e.target === $('help')) $('help').hidden = true; };
   $('viewer-keep').onclick = () => viewerRole('keeper');
   $('viewer-move').onclick = () => viewerRole('move');
+  $('viewer-edit').onclick = viewerEdit;
+  $('viewer-prev').onclick = () => viewerStep(-1);
+  $('viewer-next').onclick = () => viewerStep(1);
   $('viewer-stage').onclick = (e) => { if (e.target !== $('viewer-video')) $('viewer-stage').classList.toggle('zoom'); };
 
   const cfg = await window.host.config();

@@ -52,10 +52,15 @@
       <button id="viewer-info-btn" class="btn small">Details (I)</button>
       <button id="viewer-keep" class="btn small">Keep (K)</button>
       <button id="viewer-move" class="btn small">Set aside (X)</button>
+      <button id="viewer-edit" class="btn small" hidden>Edit (E)</button>
       <button id="viewer-close" class="btn small">Close (Esc)</button>
     </div>
     <div class="viewer-mid">
-      <div id="viewer-stage"><img id="viewer-img" alt=""><video id="viewer-video" controls hidden></video></div>
+      <div id="viewer-pane">
+        <div id="viewer-stage"><img id="viewer-img" alt=""><video id="viewer-video" controls hidden></video></div>
+        <button id="viewer-prev" class="viewer-arrow prev" title="Previous (left arrow)">&#8249;</button>
+        <button id="viewer-next" class="viewer-arrow next" title="Next (right arrow)">&#8250;</button>
+      </div>
       <aside id="viewer-why" hidden></aside>
       <aside id="viewer-info" class="info" hidden></aside>
     </div>

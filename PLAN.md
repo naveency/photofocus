@@ -764,6 +764,41 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
       "7 could not be read" and "7 failed", and the Overview says "7 to
       write" for good. The kind should come from the file's contents when
       its name does not fit.
+- [x] **S. Browse like a photo viewer** (asked 2026-12-01: "how do I use
+      this like a photo browser? ... if there is an arrow button, it should
+      also work with keyboard arrows"). All photos opened a photo in a
+      dialog with no way to the next one. Now a click opens it full screen
+      (the Review viewer, given a second mode, `openBrowser`): arrow buttons
+      at the sides and the left / right keys step through the photos in the
+      grid's own filter and sort, Home / End go to the first and last, a strip
+      shows the 50 around it, K / X keep or set aside, E opens it in Edit,
+      I and W the details and Why panels, Esc goes back to the grid with that
+      photo scrolled into view. The Review viewer got the same arrow buttons.
+      The two photos either side are fetched while one is looked at, and the
+      picture shown is swapped only once the next has arrived, so nothing
+      flashes empty. The editor's Previous / Next answer the arrow keys too,
+      and its next photos are fetched ahead; a slider let go of with the
+      mouse gives the arrows back (one reached with Tab keeps them).
+      Run in the app on the 16: a key to a new picture 8 to 11 ms (fetched
+      ahead); ends stop, Home / End, the arrow buttons, X then K, back to
+      the grid at the photo, name sort followed, E into Edit, arrows in Edit
+      (also after a slider), Review viewer by key and button. Not tried: a
+      folder of thousands (the strip is capped at 51; the grid's lazy loading
+      is filled up to the photo on return), videos in the browser, a real
+      key press rather than a key event sent to the page.
+      Same day, asked next: each tab keeps its place when another is opened
+      and it is come back to. How far down each screen was (Review, All
+      photos, the Edit grid, Overview ...) is noted on leaving and scrolled
+      back to once its photos are in, adding to the lazy grids frame by frame
+      until the place exists (a wheel turn stops that); the Edit tab reopens
+      the photo that was open in the editor, and Esc from it returns to the
+      grid where it was; "Showing only" on All photos and Edit stays. Kept in
+      the page only, for the open folder; a new folder starts at the top.
+      Run in the app on all 159 CR3 of Thanksgiving (linked, not copied):
+      Review left at 2500 px, Edit at photo 41 of 111 over its grid at
+      1800, All photos at 3000; back to each: 2500, photo 41, grid 1800
+      after Esc, 3000; screenshots match. Not tried: coming back after a
+      job (a scan or writing copies reloads, and the editor closes, as before).
 - [ ] **O. Looser matching on request.** Repetitive shots that differ too much
       to be grouped (the same subject from other angles) are only caught by
       hand today. Offer a "find more similar shots" strength for the scan, and

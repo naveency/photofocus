@@ -135,15 +135,16 @@ folder, open that folder, do the work there. Three rules hold throughout:
 | Tab | What you do there |
 |---|---|
 | Overview | Scan, see what the scan did and the unusual camera settings, move the set-aside photos to `_dupes` and `_rejected` (and undo it), organise the kept photos into dated folders and rename them, for example to `Diwali_001`, `Diwali_002` … (and undo it), write the corrected copies. |
-| Review | Every group as thumbnails. **Keep this** / **Set aside** changes a pick, **Keep all** says "these are not duplicates", **Back to automatic** forgets your changes in a group. Click a photo for the large viewer: arrows step through photos and groups, `K` keeps, `X` sets aside. |
-| Edit | Every kept photo as its corrected copy will look. Click one to edit it with a live preview: **Rotate left / right** turns it a quarter turn at a time; how much of the automatic white balance to use, warmth, tint, exposure, contrast, highlights, shadows and saturation. **Highlights** brings bright areas such as a window or a white wall down (or up), **Shadows** lifts (or deepens) dark areas, each without changing the rest of the picture. An adjustment can be applied to the photo's whole scene. The **Level** slider turns a tilted photo up to 10° either way and trims the corners; **Suggest** proposes the angle from the straight lines in the picture. |
+| Review | Every group as thumbnails. **Keep this** / **Set aside** changes a pick, **Keep all** says "these are not duplicates", **Back to automatic** forgets your changes in a group. Click a photo for the large viewer: the arrow buttons or the left and right arrow keys step through photos and on into the next group, up and down jump a group, `K` keeps, `X` sets aside. |
+| All photos | Every photo and video of the folder, with filters, a name search, a camera list and sorting: the place to browse a shoot. Click a photo to see it full screen, then step through with the arrow buttons at its sides or the left and right arrow keys (`Home` and `End` for the first and last), in the order the grid shows. The strip at the bottom shows the photos either side; `K` keeps, `X` sets aside, `E` opens it in Edit, `I` shows its details, `Esc` goes back to the grid at that photo. |
+| Edit | Every kept photo as its corrected copy will look. Click one to edit it with a live preview (**Previous** / **Next**, or the left and right arrow keys, go to the neighbouring photo): **Rotate left / right** turns it a quarter turn at a time; how much of the automatic white balance to use, warmth, tint, exposure, contrast, highlights, shadows and saturation. **Highlights** brings bright areas such as a window or a white wall down (or up), **Shadows** lifts (or deepens) dark areas, each without changing the rest of the picture. An adjustment can be applied to the photo's whole scene. The **Level** slider turns a tilted photo up to 10° either way and trims the corners; **Suggest** proposes the angle from the straight lines in the picture. |
 | Upload | Send the finished set (`_fixed`) or the kept originals to a destination: another folder or drive, an S3 bucket (Amazon or compatible), or Google Photos. Destinations are set up once for the app; only new or changed files are sent each time. |
 | Clean up | What the app has put in the folder, with buttons to remove the cache, the index, or (permanently) the duplicates. |
 
 **Why the app did what it did.** Every photo has a **Why** panel listing each
 decision about it in plain sentences, with the figures behind it and a button
 to undo or change it. It is beside the photo in the Edit tab, in the Review
-viewer (`W` shows or hides it), and under a photo opened from All photos. For
+viewer and when browsing All photos (`W` shows or hides it). For
 example:
 
 - "Kept as the best of 3 shots taken within a second: everyone's eyes are open
