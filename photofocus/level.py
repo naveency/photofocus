@@ -17,8 +17,10 @@ they are asked when the lines do not settle it: a weaker reading of the lines
 is taken when the people lean the same way, and with no lines at all a clear
 lean of the people is used as it is. It answers only when the edges agree with one
 another; a photo with no such lines, or with lines that disagree (a staircase, a
-shot tilted on purpose), gets no suggestion rather than a wrong one. It is a
-suggestion for the user to accept, never something applied unasked."""
+shot tilted on purpose), gets no suggestion rather than a wrong one. Nor does
+a photo where the turn and its trim would cut into a face near the edge: a
+slight tilt is better than a lost face. It is a suggestion for the user to
+accept, never something applied unasked."""
 
 from __future__ import annotations
 
@@ -37,6 +39,10 @@ _PEOPLE_ALONE = 3.0   # with no lines at all, people must lean at least this far
 _AGREE_BACKED = 0.35  # the share of line length that is enough when the people say the same
 _AGREE = 0.6         # this share of the line length must lean within a degree of the answer
 _MIN_TURN = 0.3       # below this a photo is level enough to leave alone
+# A face box from the detector runs from the brows to the chin; the head is
+# larger. This much of the box's height is added above (hair), below (chin)
+# and to each side (ears) before asking whether the trim would cut into it.
+_HEAD_TOP, _HEAD_BOTTOM, _HEAD_SIDE = 0.35, 0.15, 0.15
 
 
 def _trim(w: int, h: int, angle: float) -> tuple[int, int, int, int]:
@@ -71,6 +77,43 @@ def straighten16(a: np.ndarray, angle: float) -> np.ndarray:
     turned = cv2.warpAffine(a, m, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT)
     left, top, right, bottom = _trim(w, h, angle)
     return np.ascontiguousarray(turned[top:bottom, left:right])
+
+
+def cuts_face(size: tuple[int, int], angle: float, boxes) -> bool:
+    """Whether turning a picture of `size` (w, h) by `angle` and trimming it
+    (`straighten`) would cut away part of a head whose face is in one of
+    `boxes` ((x, y, w, h) in the picture's pixels). What of a head was outside
+    the frame already is not counted against the turn."""
+    if abs(angle) < 0.05 or not boxes:
+        return False
+    w, h = size
+    left, top, right, bottom = _trim(w, h, angle)
+    a = math.radians(angle)
+    cos, sin = math.cos(a), math.sin(a)
+    cx, cy = w / 2.0, h / 2.0
+    t = np.linspace(0.0, 1.0, 9)
+    for x, y, fw, fh in boxes:
+        x0, x1 = x - _HEAD_SIDE * fh, x + fw + _HEAD_SIDE * fh
+        y0, y1 = y - _HEAD_TOP * fh, y + fh + _HEAD_BOTTOM * fh
+        # Points around the edge of the head, those in the picture as shot.
+        px = np.concatenate([x0 + (x1 - x0) * t, x0 + (x1 - x0) * t, np.full(9, x0), np.full(9, x1)])
+        py = np.concatenate([np.full(9, y0), np.full(9, y1), y0 + (y1 - y0) * t, y0 + (y1 - y0) * t])
+        seen = (px >= 0) & (px <= w) & (py >= 0) & (py <= h)
+        px, py = px[seen] - cx, py[seen] - cy
+        # Where they land once turned clockwise on screen (image y runs downwards).
+        tx, ty = cx + px * cos - py * sin, cy + px * sin + py * cos
+        if np.any((tx < left) | (tx > right) | (ty < top) | (ty > bottom)):
+            return True
+    return False
+
+
+def _faces(im: Image.Image) -> list[tuple[float, float, float, float]]:
+    """Face boxes of the picture (stance.py); none when there is no model."""
+    try:
+        from photofocus import stance
+        return stance.face_boxes(im)
+    except Exception:  # noqa: BLE001 - no face model: nothing to protect
+        return []
 
 
 def _lines(im: Image.Image):
@@ -190,7 +233,8 @@ def suggest_why(im: Image.Image) -> tuple[float | None, str]:
     such as walls and door frames), "level" (lines that lie across, such as a
     horizon or a table edge), "both", "people" (the people standing in it,
     alone or backing a weak reading of the lines), or, with no angle, "level_already" (it
-    leans by less than is worth turning) or "nothing" (nothing clear enough)."""
+    leans by less than is worth turning), "faces" (turning it would cut into a
+    face near the edge) or "nothing" (nothing clear enough)."""
     rows, edge, width = _lines(im)
     if not len(rows):
         return None, "nothing"
@@ -237,4 +281,6 @@ def suggest_why(im: Image.Image) -> tuple[float | None, str]:
         return None, "level_already"
     if abs(angle) > MAX_ANGLE:
         return None, "nothing"
+    if cuts_face(im.size, angle, _faces(im)):
+        return None, "faces"
     return angle, basis

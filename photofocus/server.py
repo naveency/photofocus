@@ -646,7 +646,8 @@ def api_level(q, body):
     conn = _connect(root)
     try:
         with _render_slots:
-            return {"angle": auto.angle(conn, root, int(q.get("id") or 0))}
+            angle, basis = auto.angle_why(conn, root, int(q.get("id") or 0))
+            return {"angle": angle, "basis": basis}
     finally:
         conn.close()
 

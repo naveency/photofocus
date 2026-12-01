@@ -716,6 +716,26 @@ Not part of 1-6, still to do:
       `angle` in `adjust.py`), with a grid and a "Suggest" button that reads
       the angle off the long straight lines when they agree. Per photo and on
       request only; no automatic leveling of a whole folder.
+      2026-11-30 (asked by the owner: leveling sometimes cut faces off): the
+      suggestion, and so auto adjust, now leaves a photo unturned when the turn
+      and its trim would cut into any face the detector finds, background faces
+      included (`level.cuts_face`, `stance.face_boxes`). The face box is
+      widened for hair, chin and ears; what of a head was already outside the
+      frame is not counted. The Why panel says "turning it would trim into a
+      face near the edge" and Suggest says so too; the slider still turns it
+      by hand. The point mapping was checked against `straighten` to within a
+      pixel. Measured from a script on the preview each RAW carries (not the
+      app's view picture): krc 114 of 193 would be turned, 2 now held;
+      Thanksgiving 31 of 159, 4 held; riverside 21 of 335, 1 held. Looked at
+      all 7 with the trim drawn on: 6 would have cut a face or a head; the
+      seventh (krc 179A0928) is held for a face reflected in a mirror at the
+      edge, the group itself was safe. Run in the app on the 16 plus 7C2A1350
+      and 179A1265: 7C2A1350 left unturned with the new Why sentence and
+      Suggest message; 179A1265 got no suggestion at all from the app's own
+      picture, so faces never came into it; 4 others were turned and their
+      written copies keep every head. Not done: a smaller turn that would fit
+      (it is all or nothing); a face the detector misses (in profile, turned
+      away, mostly out of frame) is not protected.
 - [x] **Upload.** Done 2026-11-28 as a feature of its own (Upload tab):
       destinations belong to the app (`destinations.py`, secrets through
       `vault.py`), what was sent is recorded per folder (`uploads` table).

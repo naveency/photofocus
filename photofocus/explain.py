@@ -466,6 +466,9 @@ def tone_sentence(topic: str, code: str, f: dict) -> tuple[str, bool]:
             return (f"Turned {abs(v):.1f}° {way} to level it, judged from {by}. The edges are trimmed a little."), True
         if f.get("basis") == "level_already":
             return "Not turned: it leans by less than is worth turning.", False
+        if f.get("basis") == "faces":
+            return ("Not turned: it leans a little, but turning it would trim into a face "
+                    "near the edge."), False
         return "Not turned: nothing in it is clear enough to level by.", False
     return "", False
 

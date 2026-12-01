@@ -316,7 +316,7 @@ const HELP = [
     'Photos of one scene (one camera, under 90 seconds apart) share the middle value of their own values, so they match. The Why panel says when a photo got its scene\'s value rather than its own.',
     'Every value is an ordinary slider in Edit. "Undo" beside a line puts that slider back; "Undo auto adjust" puts back every photo you have not changed since.']],
   ['level', 'Leveling', [
-    'The angle is read from the long straight lines in the picture: lines that stand (walls, door frames, posts) count most, then lines across it (a horizon, a table edge). When the lines alone do not settle it, the people standing in the picture are asked too.',
+    'The angle is read from the long straight lines in the picture: lines that stand (walls, door frames, posts) count most, then lines across it (a horizon, a table edge). When the lines alone do not settle it, the people standing in the picture are asked too. A photo is not turned when the trim would cut into a face near the edge.',
     'Turns up to 10 degrees either way; under 0.3 degrees is left alone. Turning trims the edges a little.']],
   ['colour', 'Colour (white balance)', [
     'The colour of the light is judged from the picture: from surfaces that look neutral, and from the scene as a whole.',
@@ -1833,7 +1833,8 @@ function viewEditor(view) {
         suggest.disabled = true; suggest.textContent = 'Looking…';
         try {
           const r = await api(`/api/level?${query({ root: S.root, id: p.file_id })}`);
-          if (r.angle === null) toast('Nothing clear enough in this photo to level by. Use the slider and the grid.');
+          if (r.angle === null && r.basis === 'faces') toast('It leans a little, but turning it would trim into a face near the edge, so it is left as it is. The slider still turns it if you want.');
+          else if (r.angle === null) toast('Nothing clear enough in this photo to level by. Use the slider and the grid.');
           else { adj.angle = r.angle; input.value = r.angle; sync(); changed(); grid(true); }
         } catch (e) { toast(e.message); }
         suggest.disabled = false; suggest.textContent = 'Suggest';

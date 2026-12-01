@@ -126,6 +126,14 @@ def face_light(im: Image.Image) -> float | None:
     return float(np.median(found)) if found else None
 
 
+def face_boxes(im: Image.Image) -> list[tuple[float, float, float, float]]:
+    """(x, y, w, h) of every face in the picture, in its pixels. Background
+    faces are kept: leveling must not cut into anyone's face (level.py)."""
+    rgb = np.asarray(im.convert("RGB"))
+    with _Lent() as reader:
+        return [tuple(b[:4]) for b in reader._detect(rgb) if b[2] >= faces._MIN_FACE_PX]
+
+
 def leans(im: Image.Image) -> list[tuple[float, float, float, bool]]:
     """(lean, weight, place, feet seen) for every person standing in the
     picture. Lean is in degrees, positive when the person leans to the right
