@@ -12,7 +12,7 @@ Everything runs on the machine itself. The engine is this package; the desktop
 app in app/ is a window over it, and `photofocus` is its command line.
 """
 
-__version__ = "0.4.15"
+__version__ = "0.4.16"
 
 # (letter, what it stands for, whether the tool does it yet). The app's About
 # box and the command line's help are written from this.
