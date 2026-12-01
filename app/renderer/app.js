@@ -592,7 +592,7 @@ const STEP_HELP = {
     ['How colour is corrected.', 'White balance is judged for each photo and evened out across photos taken together, so a burst does not come out a different colour in each frame. Corrected photos get _wb at the end of their name.'],
     ['RAW: camera\'s own picture.', 'Uses the full-size picture the camera stores inside every RAW file. Fast, about a second a photo, with the camera\'s colour, noise reduction and lens correction. Right for most shoots.'],
     ['RAW: develop from sensor data.', 'Converts the RAW with RawTherapee in the background. Choose it when photos need a large exposure or colour change, or have blown highlights. About 6 seconds a photo and larger files. It applies to the whole folder.'],
-    ['Edit photos.', 'Opens the Edit tab, where you can change any photo by hand: rotate it, level it, and set white balance amount, warmth, tint, exposure, contrast and saturation. "Auto adjust" there sets exposure, contrast and leveling for one photo or for all of them, and can be undone.'],
+    ['Edit photos.', 'Opens the Edit tab, where you can change any photo by hand: rotate it, level it, and set white balance amount, warmth, tint, exposure, contrast, highlights, shadows and saturation. "Auto adjust" there sets exposure, contrast, highlights, shadows and leveling for one photo or for all of them, and can be undone.'],
     ['Running it again.', 'Only what changed is rewritten: photos you adjusted, a different RAW choice, or picks you changed. Copies of photos you have since set aside are removed from _fixed.'],
   ],
   6: [
@@ -1434,6 +1434,8 @@ const SLIDERS = [
   ['tint', 'Tint (green ↔ magenta)', 0.02, (v) => signed(v * 100)],
   ['exposure', 'Exposure', 0.05, (v) => `${v > 0 ? '+' : ''}${v.toFixed(2)} EV`],
   ['contrast', 'Contrast', 0.02, (v) => signed(v * 100)],
+  ['highlights', 'Highlights (bright areas)', 0.02, (v) => signed(v * 100)],
+  ['shadows', 'Shadows (dark areas)', 0.02, (v) => signed(v * 100)],
   ['saturation', 'Saturation', 0.02, (v) => signed(v * 100)],
   ['angle', 'Level (straighten a tilt)', 0.1, (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}°`],
 ];
@@ -1465,8 +1467,9 @@ function viewColour(view) {
     if (await ask({
       title: `Auto adjust ${plural(S.photos.length - byHand, 'photo')}?`,
       body: h('div', {},
-        h('p', { class: 'import-line' }, 'Each photo gets the exposure and contrast it needs and is turned level where it leans. ' +
-          'Photos taken together get the same exposure and contrast. White balance is automatic already.'),
+        h('p', { class: 'import-line' }, 'Each photo gets the exposure and contrast it needs, bright areas such as windows are brought down, ' +
+          'shadows are lifted where faces are in them, and it is turned level where it leans. ' +
+          'Photos taken together get the same tone. White balance is automatic already.'),
         h('p', { class: 'import-line' }, (byHand ? `${plural(byHand, 'photo')} you adjusted yourself ${byHand === 1 ? 'is' : 'are'} left alone. ` : '') +
           'Nothing is written until you press "Write corrected copies", and "Undo auto adjust" puts every photo back as it was.')),
       ok: 'Auto adjust',
@@ -1640,18 +1643,18 @@ function viewEditor(view) {
     return row;
   });
 
-  // Auto adjust: exposure, contrast and leveling worked out from the picture
+  // Auto adjust: exposure, contrast, highlights, shadows and leveling worked out from the picture
   // and put on the sliders. The same button then takes them off again.
   let beforeAuto = null;
   const setAll = (values) => { SLIDERS.forEach(([key], i) => { if (key in values) rows[i]._set(values[key]); }); changed(); };
-  const auto = h('button', { class: 'btn', title: 'Work out exposure, contrast and leveling from the picture' }, 'Auto adjust');
+  const auto = h('button', { class: 'btn', title: 'Work out exposure, contrast, highlights, shadows and leveling from the picture' }, 'Auto adjust');
   auto.onclick = async () => {
     if (beforeAuto) { setAll(beforeAuto); beforeAuto = null; auto.textContent = 'Auto adjust'; return; }
     auto.disabled = true; auto.textContent = 'Looking…';
     try {
       const r = await api(`/api/auto?${query({ root: S.root, id: p.file_id })}`);
       if (S.editing !== index) return;
-      const same = ['exposure', 'contrast', 'angle'].every((k) => Math.abs(r[k] - adj[k]) < 1e-6);
+      const same = ['exposure', 'contrast', 'highlights', 'shadows', 'angle'].every((k) => Math.abs(r[k] - adj[k]) < 1e-6);
       if (same) { toast('Auto adjust would change nothing in this photo.'); auto.textContent = 'Auto adjust'; }
       else { beforeAuto = { ...adj }; setAll(r); auto.textContent = 'Undo auto adjust'; }
     } catch (e) { toast(e.message); auto.textContent = 'Auto adjust'; }

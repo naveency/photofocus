@@ -174,6 +174,7 @@ _ENGINE_EV = 0.5              # stops of exposure, either way
 _ENGINE_WB = math.log(1.2)    # red or blue changed by a fifth
 _ENGINE_DARKEN = 0.25         # stops of darkening, when highlights are blown ...
 _ENGINE_BLOWN = 0.01          # ... in at least this share of the picture
+_ENGINE_HL = -0.3             # Highlights pulled down this far, when highlights are blown
 
 
 # How a copy converted by RawTherapee is marked in `fixes.adj`: a copy made with
@@ -214,8 +215,11 @@ def worth_engine(it: dict, adj: dict) -> str | None:
     ev = adj["exposure"]
     if abs(ev) >= _ENGINE_EV:
         return f"exposure changed by {ev:+.2g} stops"
-    if ev <= -_ENGINE_DARKEN and (it.get("bright_frac") or 0.0) >= _ENGINE_BLOWN:
+    blown = (it.get("bright_frac") or 0.0) >= _ENGINE_BLOWN
+    if ev <= -_ENGINE_DARKEN and blown:
         return "darkened, with blown highlights to bring back"
+    if adj.get("highlights", 0.0) <= _ENGINE_HL and blown:
+        return "bright areas brought down, with blown highlights to bring back"
     final = it["final"] if "final" in it else it.get("was")
     wb = adjust.wb_offset(adj)
     if final is not None:
@@ -621,7 +625,8 @@ def _engine_picture(root: Path, it: dict, gains: tuple[float, float] | None, adj
     leveling, contrast and saturation are applied to the result while it still
     has all its levels."""
     a, icc = rawengine.develop16(root / it["rel_path"], it.get("iso"), gains, adj["exposure"],
-                                 like=_like(root, it))
+                                 like=_like(root, it),
+                                 compress=rawengine.compression_for(adj.get("highlights", 0.0)))
     return adjust.apply_tone16(a, adj | {"exposure": 0.0}), icc
 
 
@@ -987,10 +992,14 @@ _ENGINE_LOCK = threading.Lock()
 
 
 def _engine_wanted(it: dict, adj: dict) -> list:
-    """The white balance and exposure `fix` would pass to RawTherapee."""
+    """The white balance, exposure and highlight compression `fix` would pass
+    to RawTherapee. (The compression is listed only when there is some, so
+    previews made before it existed still count as made with none.)"""
     gains = _gains_for(it, adj)
-    return [[round(v, 4) for v in gains] if gains else None, round(adj["exposure"], 4),
-            rawengine.PROFILE]
+    wanted = [[round(v, 4) for v in gains] if gains else None, round(adj["exposure"], 4),
+              rawengine.PROFILE]
+    compress = rawengine.compression_for(adj.get("highlights", 0.0))
+    return wanted + [compress] if compress else wanted
 
 
 def _engine_cached(root: Path, it: dict) -> tuple[Image.Image, list] | None:
@@ -1020,7 +1029,7 @@ def _engine_preview(root: Path, it: dict, adj: dict, develop: bool) -> Image.Ima
                 return held[0]
             im = rawengine.develop(root / it["rel_path"], it.get("iso"),
                                    tuple(wanted[0]) if wanted[0] else None, wanted[1],
-                                   like=_like(root, it))
+                                   like=_like(root, it), compress=wanted[3] if len(wanted) > 3 else 0)
             im.thumbnail((PREVIEW_EDGE, PREVIEW_EDGE))
             d = root / DB_DIRNAME / "cache" / "engine"
             d.mkdir(parents=True, exist_ok=True)

@@ -11,7 +11,7 @@ The name spells out what the tool does:
 |---|---|---|
 | **F** | **F**ind duplicates | exact copies, near-duplicates, bursts, RAW+JPEG pairs |
 | **O** | **O**rganise | move kept photos into dated folders, optionally with dated names |
-| **C** | **C**orrect colour | white balance, exposure, contrast, saturation |
+| **C** | **C**orrect colour | white balance, exposure, contrast, highlights and shadows, saturation |
 | **U** | **U**pload | send the finished set to an album (planned; today `_fixed/` is ready to drag in) |
 | **S** | **S**elect the best shot | eyes open, sharpest, in every burst |
 
@@ -136,7 +136,7 @@ folder, open that folder, do the work there. Three rules hold throughout:
 |---|---|
 | Overview | Scan, see the counts and unusual camera settings, move the set-aside photos to `_dupes` and `_rejected` (and undo it), organise the kept photos into dated folders and rename them, for example to `Diwali_001`, `Diwali_002` … (and undo it), write the corrected copies. |
 | Review | Every group as thumbnails. **Keep this** / **Set aside** changes a pick, **Keep all** says "these are not duplicates", **Back to automatic** forgets your changes in a group. Click a photo for the large viewer: arrows step through photos and groups, `K` keeps, `X` sets aside. |
-| Edit | Every kept photo as its corrected copy will look. Click one to edit it with a live preview: **Rotate left / right** turns it a quarter turn at a time; how much of the automatic white balance to use, warmth, tint, exposure, contrast and saturation. An adjustment can be applied to the photo's whole scene. The **Level** slider turns a tilted photo up to 10° either way and trims the corners; **Suggest** proposes the angle from the straight lines in the picture. |
+| Edit | Every kept photo as its corrected copy will look. Click one to edit it with a live preview: **Rotate left / right** turns it a quarter turn at a time; how much of the automatic white balance to use, warmth, tint, exposure, contrast, highlights, shadows and saturation. **Highlights** brings bright areas such as a window or a white wall down (or up), **Shadows** lifts (or deepens) dark areas, each without changing the rest of the picture. An adjustment can be applied to the photo's whole scene. The **Level** slider turns a tilted photo up to 10° either way and trims the corners; **Suggest** proposes the angle from the straight lines in the picture. |
 | Upload | Send the finished set (`_fixed`) or the kept originals to a destination: another folder or drive, an S3 bucket (Amazon or compatible), or Google Photos. Destinations are set up once for the app; only new or changed files are sent each time. |
 | Clean up | What the app has put in the folder, with buttons to remove the cache, the index, or (permanently) the duplicates. |
 
@@ -248,8 +248,13 @@ Always look at the report before `apply`.
   needed") the camera's JPEG is used, except for photos corrected a long way:
   half a stop of exposure or more, red or blue changed by a fifth or more, or a
   photo darkened by a quarter stop that has blown highlights. Those are
-  converted by RawTherapee. A single photo can also be given a source of its
-  own in the editor, whatever the folder's is.
+  converted by RawTherapee, and so are photos with blown highlights whose
+  Highlights are brought down by 30 or more. A single photo can also be given
+  a source of its own in the editor, whatever the folder's is.
+- **Highlights from the RAW.** When a photo converted by RawTherapee has its
+  Highlights brought down, RawTherapee also compresses the highlights that
+  the camera's JPEG cuts off at white, so a window or a bright wall gets its
+  detail back. The camera's JPEG has nothing above white to bring back.
 - **16-bit TIFF.** A kept RAW can be exported as a TIFF with 16 bits a colour
   ("Export 16-bit TIFF…" in the editor, or for the ticked photos on All
   photos): converted by RawTherapee with the photo's adjustments, into a folder

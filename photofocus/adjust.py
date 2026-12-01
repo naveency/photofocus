@@ -8,6 +8,8 @@ written to _fixed/.
   tint        greener (-1) .. more magenta (+1)
   exposure    in stops, -2 .. +2 (brightening rolls highlights off, never clips)
   contrast    -1 .. +1
+  highlights  -1 (bring bright parts down) .. +1 (brighten them); dark parts untouched
+  shadows     -1 (deepen dark parts) .. +1 (lift them); bright parts untouched
   saturation  -1 (black and white) .. +1 (twice as colourful)
   angle       degrees to turn the picture clockwise to level it, -10 .. +10;
               the corners left empty by the turn are trimmed away (level.py)
@@ -23,9 +25,11 @@ import numpy as np
 from PIL import Image, ImageEnhance
 
 DEFAULT = {"amount": 1.0, "temp": 0.0, "tint": 0.0,
-           "exposure": 0.0, "contrast": 0.0, "saturation": 0.0, "angle": 0.0, "turn": 0.0}
+           "exposure": 0.0, "contrast": 0.0, "highlights": 0.0, "shadows": 0.0,
+           "saturation": 0.0, "angle": 0.0, "turn": 0.0}
 RANGES = {"amount": (0.0, 2.0), "temp": (-1.0, 1.0), "tint": (-1.0, 1.0),
-          "exposure": (-2.0, 2.0), "contrast": (-1.0, 1.0), "saturation": (-1.0, 1.0),
+          "exposure": (-2.0, 2.0), "contrast": (-1.0, 1.0), "highlights": (-1.0, 1.0),
+          "shadows": (-1.0, 1.0), "saturation": (-1.0, 1.0),
           "angle": (-10.0, 10.0), "turn": (0.0, 3.0)}
 OWN = ("angle", "turn")   # each photo's own, never shared with the others of its scene
 TEMP_SCALE = 0.30   # log gain at full warmth: red x1.35, blue /1.35
@@ -55,7 +59,8 @@ def tone_neutral(adj: dict) -> bool:
     """True when the picture itself needs no change beyond white balance: no
     tone change, no leveling and no turning. (A photo that is neutral here and needs no
     white balance either is copied as it is, without being saved again.)"""
-    return all(abs(adj.get(k, 0.0)) < 1e-6 for k in ("exposure", "contrast", "saturation", "angle", "turn"))
+    return all(abs(adj.get(k, 0.0)) < 1e-6 for k in ("exposure", "contrast", "highlights", "shadows",
+                                                  "saturation", "angle", "turn"))
 
 
 def sig(adj: dict) -> str:
@@ -128,6 +133,120 @@ def _tone_lut(adj: dict) -> list[int] | None:
     return None if curve is None else np.round(curve * 255.0).astype(np.uint8).tolist()
 
 
+# --- highlights and shadows ---------------------------------------------------
+#
+# Each pixel is made brighter or darker by how light its *surroundings* are,
+# not by its own value: a sky comes down as a whole, a dark corner comes up as a
+# whole, and the contrast of detail inside either is kept (a curve on the pixel
+# values alone would flatten it). The surroundings are the brightness of the
+# picture smoothed with an edge-aware (guided) filter on a small copy, so the
+# change stops at edges such as a horizon or a face against a window instead of
+# spilling over as a halo. The change is a gain on all three colours in linear
+# light, so hues stay, bent so that black stays black and white stays white
+# (lin * g / (1 + (g - 1) * lin), the shoulder exposure uses): bringing a
+# bright area down separates the tones just under white instead of turning
+# white into grey, which would make a bright picture look hazy.
+
+_REGION_STOPS = 1.5    # stops of change at full strength, where an area is fully dark or bright
+_REGION_EDGE = 640     # long side of the small copy the surroundings are worked out on
+_REGION_RADIUS = 1 / 32   # smoothing radius, as a share of that long side
+_REGION_EPS = 0.02     # edge-awareness of the guided filter: smaller keeps edges harder
+_LIN_IN = {8: None, 16: None}   # encoded level -> linear light, per bit depth
+_ENC_OUT = None                 # sqrt(linear) on 16 bits -> encoded value 0 .. 1
+
+
+def _lin_in(bits: int) -> np.ndarray:
+    if _LIN_IN[bits] is None:
+        x = np.arange(1 << bits, dtype=np.float64) / ((1 << bits) - 1)
+        _LIN_IN[bits] = np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4).astype(np.float32)
+    return _LIN_IN[bits]
+
+
+def _enc_out() -> np.ndarray:
+    # Indexed by sqrt(linear): fine steps near black, where the eye needs them.
+    global _ENC_OUT
+    if _ENC_OUT is None:
+        lin = (np.arange(65536, dtype=np.float64) / 65535.0) ** 2
+        _ENC_OUT = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * np.power(lin, 1 / 2.4) - 0.055)
+    return _ENC_OUT
+
+
+def _surroundings(a: np.ndarray, top: float) -> np.ndarray:
+    """How light the surroundings of each pixel are, 0 .. 1, as a small picture."""
+    import cv2
+
+    h, w = a.shape[:2]
+    k = min(1.0, _REGION_EDGE / max(h, w))
+    small = cv2.resize(a, (max(1, round(w * k)), max(1, round(h * k))), interpolation=cv2.INTER_AREA)
+    lum = (small.astype(np.float32) / top) @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+    r = max(2, round(max(small.shape[:2]) * _REGION_RADIUS))
+    return np.clip(cv2.ximgproc.guidedFilter(lum, lum, r, _REGION_EPS), 0.0, 1.0)
+
+
+def region_stops(light: np.ndarray, highlights: float, shadows: float) -> np.ndarray:
+    """Stops of change for surroundings this light (0 .. 1). Shadows act fully
+    on black surroundings, by half at 0.3 and hardly at mid-grey; highlights
+    the same way from white down to 0.7 and 0.5."""
+    def smooth(lo, hi):
+        t = np.clip((light - lo) / (hi - lo), 0.0, 1.0)
+        return t * t * (3.0 - 2.0 * t)
+    dark, bright = 1.0 - smooth(0.0, 0.6), smooth(0.4, 1.0)
+    return (_REGION_STOPS * (shadows * dark + highlights * bright)).astype(np.float32)
+
+
+_TABLE_STEPS = 1024   # steps of the 8-bit table across the stops in use: under 0.003 stop each
+
+
+def _table8(stops: np.ndarray):
+    """For 8-bit pictures: every output level for every (stops, input level),
+    as (lowest stops, step, flat table), so the change is one lookup a pixel."""
+    lo, hi = float(stops.min()), float(stops.max())
+    step = max((hi - lo) / (_TABLE_STEPS - 1), 1e-6)
+    g = np.exp2(lo + step * np.arange(_TABLE_STEPS, dtype=np.float64))[:, None]
+    lin = _lin_in(8).astype(np.float64)[None, :]
+    lin = lin * g / (1.0 + (g - 1.0) * lin)
+    enc = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * np.power(lin, 1 / 2.4) - 0.055)
+    return lo, step, np.rint(np.clip(enc, 0, 1) * 255.0).astype(np.uint8).ravel()
+
+
+def apply_regions(a: np.ndarray, highlights: float, shadows: float) -> np.ndarray:
+    """Highlights and shadows on an upright RGB array of 8 or 16 bits a colour;
+    the same type comes back."""
+    if abs(highlights) < 1e-6 and abs(shadows) < 1e-6:
+        return a
+    import cv2
+
+    bits = 16 if a.dtype == np.uint16 else 8
+    top = float((1 << bits) - 1)
+    stops = region_stops(_surroundings(a, top), highlights, shadows)
+    h, w = a.shape[:2]
+    lin_in = _lin_in(bits)
+    enc = np.rint(_enc_out() * top).astype(a.dtype)   # straight to output levels
+    sy = stops.shape[0] / h
+    xs = (np.arange(w, dtype=np.float32) + 0.5) * stops.shape[1] / w - 0.5
+    out = np.empty_like(a)
+    table = _table8(stops) if bits == 8 else None
+    for y in range(0, h, _ROWS):
+        part = a[y:y + _ROWS]
+        rows = part.shape[0]
+        # The small map of stops, enlarged to just these rows.
+        my, mx = np.meshgrid((np.arange(y, y + rows, dtype=np.float32) + 0.5) * sy - 0.5, xs, indexing="ij")
+        m = cv2.remap(stops, mx, my, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        if table is not None:
+            lo, step, t = table
+            i = np.rint((m - lo) / step).astype(np.int32)[..., None] * 256
+            out[y:y + rows] = t[i + part]
+            continue
+        g = np.exp2(m)[..., None]
+        lin = lin_in[part]
+        lin = lin * g / (1.0 + (g - 1.0) * lin)
+        np.sqrt(lin, out=lin)
+        lin *= 65535.0
+        lin += 0.5
+        out[y:y + rows] = enc[np.minimum(lin.astype(np.int32), 65535)]
+    return out
+
+
 _TURNS = {1: Image.Transpose.ROTATE_270, 2: Image.Transpose.ROTATE_180, 3: Image.Transpose.ROTATE_90}
 
 
@@ -149,6 +268,8 @@ def apply_tone(im: Image.Image, adj: dict | None) -> Image.Image:
     lut = _tone_lut(adj)
     if lut is not None:
         im = im.point(lut * 3)
+    if abs(adj.get("highlights", 0.0)) >= 1e-6 or abs(adj.get("shadows", 0.0)) >= 1e-6:
+        im = Image.fromarray(apply_regions(np.asarray(im.convert("RGB")), adj["highlights"], adj["shadows"]))
     if abs(adj["saturation"]) >= 1e-6:
         im = ImageEnhance.Color(im).enhance(1.0 + adj["saturation"])
     return im
@@ -172,7 +293,8 @@ def to8(a: np.ndarray) -> np.ndarray:
 
 def apply_tone16(a: np.ndarray, adj: dict | None) -> np.ndarray:
     """`apply_tone` for an upright RGB picture held as a 16-bit array: turning,
-    leveling, exposure, contrast and saturation, in that order."""
+    leveling, exposure, contrast, highlights and shadows, and saturation, in
+    that order."""
     if not adj or tone_neutral(adj):
         return a
     k = int(round(adj.get("turn", 0.0))) % 4
@@ -185,6 +307,7 @@ def apply_tone16(a: np.ndarray, adj: dict | None) -> np.ndarray:
     curve = _tone_curve(adj, 65536)
     if curve is not None:
         a = np.round(curve * 65535.0).astype(np.uint16)[a]
+    a = apply_regions(a, adj.get("highlights", 0.0), adj.get("shadows", 0.0))
     if abs(adj["saturation"]) >= 1e-6:
         # As Pillow's colour control does it: away from (or towards) the grey of each pixel.
         f = np.float32(1.0 + adj["saturation"])

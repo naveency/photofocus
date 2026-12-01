@@ -115,9 +115,13 @@ installer (about 10 minutes, 324 MB) and publishes the GitHub release that
 installed copies update from. The feature commit comes first, written for the
 owner in plain words (see `git log`); the version commit is made by the script.
 
-## State at hand-off (2026-11-30, version 0.4.10)
+## State at hand-off (2026-11-30, version 0.4.11)
 
-Done in the last session, all recorded in PLAN.md with figures:
+Done in the last sessions, all recorded in PLAN.md with figures:
+
+- **Highlights and shadows** (0.4.11): two sliders that work on areas of the
+  picture, set by auto adjust; with the RAW source on RawTherapee, blown
+  highlights are brought back from the sensor data.
 
 - **G. Faster scans** (0.4.9): every per-file stage on all cores. 96 CR3:
   64 s to 11 s; 193 JPEGs: 142 s to about 30 s; results identical.
@@ -127,18 +131,24 @@ Done in the last session, all recorded in PLAN.md with figures:
   camera's, sharpening, 16-bit editing, 16-bit TIFF export, a per-photo RAW
   source and an automatic one ("camera's picture, sensor data where needed").
 
-Not verified, worth doing first on the new machine:
+Second machine (from 2026-11-30): the test photos are in `Downloads\Thanksgiving`
+(all 16 representative CR3 files among them) and `Downloads\krc`, with more
+shoots beside them. The owner had 0.4.9 installed there and updated it to
+0.4.10 from the app. "Auto adjust all" with the automatic RAW source was run
+there from source (see PLAN.md, E).
 
-- Nobody has installed 0.4.9 or 0.4.10 from the installer and used it; both
-  were run from source only. Install, let it update, and scan a folder.
+Not verified:
+
 - The TIFF export's folder dialog has not been clicked through by hand.
-- "Auto adjust all" with the automatic RAW source has not been tried together.
 - Everything on the RawTherapee route was measured with one lens (EF 24-105
   f/4L) and two cameras.
 
 Open work, in PLAN.md's order (photo quality first):
 
-1. Auto tone: highlights and shadows (item 3; exposure and contrast are done).
+1. Auto tone (item 3): exposure, contrast, highlights and shadows are done,
+   with blown highlights brought back from the RAW by RawTherapee; tuned on
+   the 16 and checked on every shoot in Downloads (2,779 photos, from a
+   script, not through the app).
 2. Looks and sync (item 4).
 3. Straighten and crop leftovers (item 5): whole-folder leveling, rotating
    several photos from the grid, flipping, cropping by hand.

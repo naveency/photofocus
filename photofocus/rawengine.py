@@ -32,7 +32,19 @@ recovery", which protects fine texture, noise included. At 82, as first used,
 detail recovery left the luminance strength with almost no effect and copies
 carried 2.5 to 5 times the camera's noise in flat areas (96 photos measured).
 At 50, with the strengths below, it is 1 to 2.3 times, and faces still show at
-least the detail of the camera's JPEG; at 20 and below skin turns waxy."""
+least the detail of the camera's JPEG; at 20 and below skin turns waxy.
+
+Highlights. RawTherapee rebuilds clipped highlights from the sensor data, but its
+tone curve, matched to the camera's, still cuts at white whatever the camera
+cut. When a photo's Highlights are pulled down, RawTherapee's highlight
+compression is switched on as well, in step with the slider (`compression_for`):
+the sensor's headroom above the camera's white is rolled into the picture.
+On five photos with windows, a white room and a lit TV, at the full 300 the
+share of pure white fell from 3 to 17 % to under 1 %, outside a window the
+house behind it came back, and faces moved by under 0.02 of white. Where the
+sensor itself was clipped, rebuilt colour then shows as faint patches instead
+of plain white; "Blend" keeps them neutral where "Coloropp", the method used
+otherwise, tinted them, so Blend is used whenever compression is on."""
 
 from __future__ import annotations
 
@@ -61,14 +73,18 @@ _SHARP = ((3200, 40.0), (8000, 70.0))
 # earlier one are then out of date.
 PROFILE = 3
 
+_COMPRESS_MAX = 300   # RawTherapee's highlight compression at Highlights -1 (it goes to 500)
+
 _PROFILE = """[Exposure]
 Auto=false
 Compensation={exposure:.3f}
 HistogramMatching=true
+HighlightCompr={compress:.0f}
+HighlightComprThreshold=0
 
 [HLRecovery]
 Enabled=true
-Method=Coloropp
+Method={hl_method}
 
 [Channel Mixer]
 Enabled={mix}
@@ -288,16 +304,25 @@ def sharp_for(iso: float | None) -> float:
     return _by_iso(_SHARP, iso, _SHARP[0][1])
 
 
-def profile(iso: float | None, gains: tuple[float, float] | None, exposure: float = 0.0) -> str:
+def compression_for(highlights: float) -> int:
+    """RawTherapee's highlight compression for a Highlights setting (-1 .. +1):
+    in step with bringing bright areas down, none otherwise."""
+    return round(_COMPRESS_MAX * min(1.0, max(0.0, -highlights)))
+
+
+def profile(iso: float | None, gains: tuple[float, float] | None, exposure: float = 0.0,
+            compress: int = 0) -> str:
     """The settings file for one photo. `gains` are (log red, log blue) relative
     to the camera's white balance, applied to linear data with overall
-    brightness kept; `exposure` is in stops."""
+    brightness kept; `exposure` is in stops; `compress` is RawTherapee's
+    highlight compression (0 = none)."""
     lr, lb = (max(-_MAX_LOG, min(_MAX_LOG, v)) for v in (gains or (0.0, 0.0)))
     r, g, b = math.exp(lr), 1.0, math.exp(lb)
     k = 0.2126 * r + 0.7152 * g + 0.0722 * b
     return _PROFILE.format(exposure=exposure, mix="true" if gains else "false",
                            r=1000 * r / k, g=1000 * g / k, b=1000 * b / k, luma=luma_for(iso),
-                           sharp=sharp_for(iso))
+                           sharp=sharp_for(iso), compress=compress,
+                           hl_method="Blend" if compress else "Coloropp")
 
 
 # --- the corners ---------------------------------------------------------------
@@ -412,7 +437,7 @@ def match_corners(a, fit: tuple[float, float, float]):
 
 
 def develop16(src: Path, iso: float | None, gains: tuple[float, float] | None,
-              exposure: float = 0.0, like=None, timeout: float = 600):
+              exposure: float = 0.0, like=None, timeout: float = 600, compress: int = 0):
     """Convert a RAW to an upright RGB picture with 16 bits a colour. Returns
     (the picture as an array, its colour profile as bytes or None).
 
@@ -426,7 +451,7 @@ def develop16(src: Path, iso: float | None, gains: tuple[float, float] | None,
         raise RuntimeError("RawTherapee is not installed")
     with tempfile.TemporaryDirectory(prefix="photofocus-raw-") as tmp:
         pp, out = Path(tmp) / "photo.pp3", Path(tmp) / "photo.tif"
-        pp.write_text(profile(iso, gains, exposure), encoding="utf-8")
+        pp.write_text(profile(iso, gains, exposure, compress), encoding="utf-8")
         res = subprocess.run([str(exe), "-q", "-Y", "-o", str(out), "-p", str(pp), "-t", "-b16",
                               "-c", str(src)], capture_output=True, timeout=timeout)
         if not out.exists():
@@ -457,9 +482,9 @@ def develop16(src: Path, iso: float | None, gains: tuple[float, float] | None,
 
 
 def develop(src: Path, iso: float | None, gains: tuple[float, float] | None,
-            exposure: float = 0.0, like=None, timeout: float = 600) -> Image.Image:
+            exposure: float = 0.0, like=None, timeout: float = 600, compress: int = 0) -> Image.Image:
     """Convert a RAW to an upright RGB image, 8 bits a colour (for previews)."""
     from photofocus import adjust
 
-    a, _icc = develop16(src, iso, gains, exposure, like, timeout)
+    a, _icc = develop16(src, iso, gains, exposure, like, timeout, compress)
     return Image.fromarray(adjust.to8(a))

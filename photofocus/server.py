@@ -619,7 +619,7 @@ def api_level(q, body):
 
 
 def api_auto(q, body):
-    """Auto adjust for one kept photo: the exposure, contrast and leveling
+    """Auto adjust for one kept photo: the exposure, contrast, highlights, shadows and leveling
     angle worked out from the picture. Nothing is stored: the editor puts them
     on its sliders, where they can be changed or undone."""
     from photofocus import auto

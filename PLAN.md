@@ -128,6 +128,80 @@ its per-photo hand work. Items 1-6 are that plan, in order (noted 2026-11-28).
       than 0.35, and never past 0.42. On the same 16: the two portraits are
       left alone, the backlit kitchen gets +0.7. Tuned on those three photos
       only, with the camera's JPEG as source; not tried with RawTherapee.
+      Highlights and shadows done 2026-11-30 (`adjust.apply_regions`, two
+      sliders in the editor, set by auto adjust). Each pixel gets a gain from
+      how light its *surroundings* are (brightness smoothed by a guided filter
+      on a 640-pixel copy, so the change stops at edges), in linear light on
+      all three colours, bent so black and white stay put. Up to 1.5 stops at
+      ±1; shadows act fully on black surroundings, half at 0.3; highlights
+      fully on white, half at 0.7. Two things tried and dropped on the 16:
+      a narrower range (shadows ending at 0.5 did nearly nothing to faces at
+      0.3), and a plain gain that pulled white down too (a bright room went
+      hazy grey: 7C2A1343 lost 21 levels of 255 on average). Auto adjust sets
+      highlights from the share of the picture whose surroundings are above
+      0.8 (from 8%, x1.6, at most -0.5) and shadows only for faces still
+      darker than 0.40 after exposure (x5, at most +0.5): dark clothes and dark
+      rooms stay dark (7C2A1293, black trousers and sweater, is left alone).
+      Both evened out per scene like exposure; below 0.1 nothing is set. On
+      the 16: 6 photos get highlights or shadows (7C2A1305, bright kitchen
+      behind two faces at 0.30: -0.5 / +0.5; 7C2A1343, white room: -0.45;
+      179A1253, a TV screen: -0.3 / +0.1; 7C2A1295 +0.3; 179A1261 +0.15;
+      7C2A1282 -0.15). Run in the app from no index: auto adjust 3.6 s,
+      copies 40.8 s (38.3 s without), nothing left to write. Cost: 0.63 s on
+      a 24 MP JPEG (a lookup table per stop and level), 1.2 s on a 32 MP
+      RawTherapee conversion (16 bits, no levels lost). Judged by eye on
+      sheets of the 16 and one full-size crop (no halo at a head against a
+      window). Limits: on the camera's JPEG a blown window can only go light
+      grey, as nothing is kept above white.
+      Highlights from the RAW, same day (asked by the user: "if you need to
+      do something with rawtherapee, go ahead"). RawTherapee rebuilt clipped
+      highlights already, but its curve, matched to the camera's, cut them
+      at white again. Now Highlights below 0 also switch on RawTherapee's
+      highlight compression in step (`rawengine.compression_for`: 300 at
+      -1, 150 at -0.5), and under `auto` a photo with Highlights at -0.3 or
+      lower and 1 % or more of its camera picture above 0.96 is converted by
+      RawTherapee ("bright areas brought down, with blown highlights to
+      bring back"). Tried on five photos with windows, a white room and a
+      TV, converting with no adjustment: compression 300 took pure white
+      from 3-17 % of the picture to under 1 %, 100 only to 2-11 %;
+      converting a stop darker and lifting back with the exposure shoulder
+      left 1-9 % and darkened more. Faces moved by under 0.02 of white.
+      Where the sensor itself clipped (a window in 7C2A1305) rebuilt colour
+      shows as faint patches instead of white; "Blend" keeps them neutral
+      where "Coloropp" tinted them, so Blend is used when compressing, and
+      Coloropp as before otherwise (a conversion without compression was
+      checked to be identical to the earlier one, to the bit, so no copy
+      is redone). In the app on the 16, from no index, after Auto adjust
+      all: 4 converted by RawTherapee (179A1253, 7C2A1305, 7C2A1343 for
+      highlights, 7C2A1280 for exposure), copies in 62.9 s (40.8 s before),
+      nothing left to write. Pure white in the bright part, written copy
+      against the camera's JPEG with the same adjustment: 7C2A1305 56 % to
+      26 %, 7C2A1343 26 % to 17 %, 179A1253 (a TV) 67 % to 52 %; detail
+      comes back in the kitchen and on the screen. The price: RawTherapee's
+      colour is a little cooler and less saturated than the camera's (seen
+      on the TV), as found before. Not tried: compression on other cameras
+      and lenses, and the -0.3 threshold beyond these photos.
+      Every shoot on the second machine, same day (asked by the user): copies
+      of all seven folders in Downloads (2,779 photos: CR3 from both
+      cameras indoors and in harsh sun, krc's flash JPEGs, iPhone HEIC, old
+      phone photos and scanned prints), scanned and auto adjusted from a
+      script, then before/after sheets looked at. Outdoor sun (riverside):
+      shadows lift faces in shade, highlights stay at -0.1 to -0.2. krc:
+      -0.15 to -0.4 on the bright walls, quiet and right. The fault found:
+      light pictures whose brightest parts never reach white (faded prints,
+      a soft white background behind a portrait, 179A1046 in jla) got up to
+      -0.5 and only turned greyer. Highlights now need the picture's 99th
+      percentile, after exposure and contrast, at 0.95 or more for full
+      strength, fading to nothing at 0.90. Photos given highlights went 335
+      to 273 and 328 to 263 in the two phone folders, 4 to 0 in jla, 19 to
+      15 in krc (four darker shots that had it only from their scene), 43 to
+      34 in riverside; Thanksgiving (the 16) unchanged, so no app run again.
+      Shadows: about a quarter of the phone photos (190 of about 820 each)
+      get the full +0.5. Looked at large, these are faces at 0.26-0.31
+      after exposure, and the lift helps or is neutral, so left as is; the
+      same rule gives iPhone party photos (Dallas) +0.3 to +0.5. Not tried:
+      the app flow on these folders (script only), a shoot of very light
+      skin in shade (whether 0.40 is too high for it).
 - [ ] **4. Looks and sync.** Save a set of adjustments as a named look; apply it
       to a scene, a selection or the whole folder.
 - [ ] **5. Auto straighten and crop.** Detect the horizon and level it. *Covers
@@ -398,6 +472,15 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
         "Auto adjust all" under `auto` (it can raise photos by up to 0.7
         stop, so more of them would be converted), any other lens, a RAW
         with no JPEG inside.
+        "Auto adjust all" under `auto` run 2026-11-30 in the app from source
+        on the 16, from no index: scan 4.7 s; auto adjust changed 5 (4 of
+        them leveled); one of them, 7C2A1280, raised +0.7 stop, is the only
+        photo the editor and the copies send to RawTherapee ("exposure
+        changed by +0.7 stops"); copies written in 38 s (15 from the
+        camera's JPEG, 1 by RawTherapee) and nothing left to write after.
+        Noticed: the finished-job line lists "0 corrected, 0 copied
+        unchanged" for an all-RAW folder (those count JPEGs only) while the
+        Overview says "8 colour-corrected, 8 left as shot"; not changed.
       - [x] *Choose the source in the app* (done 2026-11-28). A dropdown on the
         "Write corrected copies" step, per folder, stored in the folder's index
         (`options` table). Per photo, and automatic for large corrections:

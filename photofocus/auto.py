@@ -1,4 +1,5 @@
-"""Auto adjust: exposure, contrast and leveling worked out from the picture.
+"""Auto adjust: exposure, contrast, highlights, shadows and leveling worked
+out from the picture.
 
 White balance is automatic already (fix.py). This does the rest of what a first
 pass over a shoot usually needs, for one photo or for every kept photo:
@@ -8,6 +9,11 @@ pass over a shoot usually needs, for one photo or for every kept photo:
              faces that are lit well enough already stop it
   contrast   a flat picture, whose darkest and brightest parts sit close
              together, gets some
+  highlights brought down when much of the picture is bright surroundings
+             (a window, a white kitchen, a lit screen), more the more of it
+             there is
+  shadows    lifted only when the faces are still darker than well lit after
+             exposure: dark clothes and dark rooms are left as dark as they are
   angle      the leveling suggestion of level.py
 
 Warmth, tint, saturation and the white-balance amount are left as they are.
@@ -44,6 +50,12 @@ _FACE_DARK = 0.35    # only faces darker than this are brightened (skin of any t
 _FACE_LIT = 0.42     # ... and never beyond this
 _FLAT = 0.75         # the darkest and brightest parts are normally at least this far apart
 _MAX_CONTRAST = 0.3
+_BRIGHT_AREA = 0.8   # surroundings this light count as a bright area
+_HL_FROM, _HL_SLOPE, _MAX_HL = 0.08, 1.6, 0.5   # highlights: share of bright area it starts at, how fast, at most
+_WHITE_FROM, _WHITE_FULL = 0.90, 0.95   # how near white the brightest parts must come for highlights
+_SHADOW_FACE = 0.40  # faces darker than this, after exposure, get their shadows lifted ...
+_SHADOW_SLOPE, _MAX_SHADOWS = 5.0, 0.5   # ... by this much per unit they fall short, at most
+_LEAST_REGION = 0.1  # smaller highlights or shadows are not worth it
 
 
 def _linear(v: float) -> float:
@@ -51,13 +63,15 @@ def _linear(v: float) -> float:
 
 
 def tone(im: Image.Image, faces: float | None = None) -> dict:
-    """{"exposure", "contrast"} for a picture that is already white balanced.
+    """{"exposure", "contrast", "highlights", "shadows"} for a picture that is
+    already white balanced.
 
     `faces` is how bright the faces in it are, when it has any. The faces are
     what such a photo is of: one whose faces are well lit is not darkened for
     a bright wall behind them, nor brightened for a dark one."""
-    small = im.convert("L")
-    small.thumbnail((256, 256))
+    rgb = im.convert("RGB")
+    rgb.thumbnail((256, 256))
+    small = rgb.convert("L")
     lum = np.asarray(small, dtype=np.float64) / 255.0
     low, mid, high = (float(v) for v in np.percentile(lum, (1, 50, 99)))
     ev = 0.0
@@ -80,7 +94,32 @@ def tone(im: Image.Image, faces: float | None = None) -> dict:
         low, high = float(lut[round(low * 255)]), float(lut[round(high * 255)])
     span = high - low
     contrast = min(_MAX_CONTRAST, _FLAT - span) if span <= _FLAT - _LEAST_CONTRAST else 0.0
-    return {"exposure": ev, "contrast": round(contrast * 50) / 50}
+    contrast = round(contrast * 50) / 50
+    hl, sh = _regions(rgb, faces, ev, contrast)
+    return {"exposure": ev, "contrast": contrast, "highlights": hl, "shadows": sh}
+
+
+def _regions(rgb: Image.Image, faces: float | None, ev: float, contrast: float) -> tuple[float, float]:
+    """Highlights and shadows for a small picture, judged as it will look
+    after the exposure and contrast found for it."""
+    curve = adjust._tone_curve(adjust.DEFAULT | {"exposure": ev, "contrast": contrast}, 256)
+    a = np.asarray(rgb)
+    if curve is not None:
+        a = np.round(curve * 255.0).astype(np.uint8)[a]
+    bright = float((adjust._surroundings(a, 255.0) > _BRIGHT_AREA).mean())
+    hl = -min(_MAX_HL, max(0.0, (bright - _HL_FROM) * _HL_SLOPE))
+    # Only bright parts that reach white have anything to bring back. A light
+    # picture whose brightest parts stop short of it (a faded print, a soft
+    # phone shot) would only turn grey.
+    top = float(np.percentile(a.mean(axis=2), 99)) / 255.0
+    hl *= min(1.0, max(0.0, (top - _WHITE_FROM) / (_WHITE_FULL - _WHITE_FROM)))
+    sh = 0.0
+    if faces is not None:
+        lit = float(curve[round(min(1.0, faces) * 255)]) if curve is not None else faces
+        sh = min(_MAX_SHADOWS, max(0.0, (_SHADOW_FACE - lit) * _SHADOW_SLOPE))
+    def keep(v):
+        return round(v * 20) / 20 if abs(v) >= _LEAST_REGION else 0.0
+    return keep(hl), keep(sh)
 
 
 def angle(conn, root: Path, file_id: int) -> float | None:
@@ -102,7 +141,7 @@ def angle(conn, root: Path, file_id: int) -> float | None:
 def _tone_of(conn, root: Path, file_id: int, current: dict) -> dict | None:
     """Tone for one kept photo, read from it as it looks with its white balance
     (and the user's warmth and tint) but no tone change yet."""
-    base = current | {"exposure": 0.0, "contrast": 0.0, "angle": 0.0}
+    base = current | {"exposure": 0.0, "contrast": 0.0, "highlights": 0.0, "shadows": 0.0, "angle": 0.0}
     res = fix.render(conn, root, file_id, base, edge=1024)
     if res is None:
         return None
@@ -115,7 +154,7 @@ def _tone_of(conn, root: Path, file_id: int, current: dict) -> dict | None:
 
 
 def suggest(conn, root: Path, file_id: int) -> dict | None:
-    """{"exposure", "contrast", "angle"} for one kept photo, or None when it
+    """{"exposure", "contrast", "highlights", "shadows", "angle"} for one kept photo, or None when it
     cannot be read. `angle` is 0 when there is nothing to level by."""
     current = adjust.load(conn).get(file_id, adjust.DEFAULT)
     found = _tone_of(conn, root, file_id, current)
@@ -145,9 +184,10 @@ def applied(conn) -> set[int]:
 def run(conn, root: Path, progress=None) -> dict:
     """Auto adjust every kept photo the user has not adjusted themselves.
 
-    Exposure and contrast are worked out per photo and then evened out across
-    each scene (the middle value of its photos), so that shots taken together
-    do not come out one brighter than the next. Leveling is each photo's own."""
+    Exposure, contrast, highlights and shadows are worked out per photo and
+    then evened out across each scene (the middle value of its photos), so
+    that shots taken together do not come out one brighter than the next.
+    Leveling is each photo's own."""
     held, now = _load(conn), adjust.load(conn)
     scenes = fix._scenes(fix._candidates(conn))
     todo = sum(len(s) for s in scenes)
@@ -181,9 +221,13 @@ def run(conn, root: Path, progress=None) -> dict:
             continue
         ev = statistics.median(f["exposure"] for f in found.values())
         contrast = statistics.median(f["contrast"] for f in found.values())
+        # The middle of two values can fall below what is worth a change.
+        hl, sh = (statistics.median(f[k] for f in found.values()) for k in ("highlights", "shadows"))
+        hl, sh = (v if abs(v) >= _LEAST_REGION else 0.0 for v in (hl, sh))
         for fid, f in found.items():
             new = adjust.normalise(adjust.normalise(f["before"]) | {
-                "exposure": round(ev * 20) / 20, "contrast": round(contrast * 50) / 50, "angle": f["angle"]})
+                "exposure": round(ev * 20) / 20, "contrast": round(contrast * 50) / 50,
+                "highlights": round(hl * 20) / 20, "shadows": round(sh * 20) / 20, "angle": f["angle"]})
             adjust.save(conn, [fid], new)
             if adjust.is_default(new):
                 held.pop(fid, None)
