@@ -356,9 +356,19 @@ def flag_sentence(code: str, f: dict) -> str:
 def _scene_words(f: dict, value: str, unit_own: str) -> str:
     """How the scene's shared value relates to this photo's own."""
     n = f.get("scene_n", 1)
-    if n < 2 or not f.get("from_scene"):
+    if n < 2 or not f.get("from_scene") or "scene_value" in f:   # the last is said by tone_sentence
         return ""
     own = f.get("own", 0.0)
+    if f.get("burst_n"):   # shadows: shared by the frames of a burst only (auto.run)
+        n = f["burst_n"]
+        if abs(own) < 1e-6:
+            return (f" This photo got none on its own (no face in shade was found in it); it shares the value of "
+                    f"the {n} shots taken within seconds of each other, so they match.")
+        if abs(f.get("value", 0.0)) < 1e-6:
+            return (f" On its own it would have got {unit_own}, but the {n} shots taken within seconds of each "
+                    "other mostly needed none, and they are kept alike.")
+        return (f" On its own it would have got {unit_own}; it has the middle value of the {n} shots taken "
+                "within seconds of each other instead, so they match.")
     if abs(own) < 1e-6:
         return (f" This photo needed none on its own; it shares the value of the {n} shots of its scene "
                 "(taken within a minute and a half of each other), so they match.")
@@ -371,6 +381,23 @@ def _scene_words(f: dict, value: str, unit_own: str) -> str:
 
 def tone_sentence(topic: str, code: str, f: dict) -> tuple[str, bool]:
     """(sentence, whether anything was changed) for one auto adjust decision."""
+    text, did = _tone_sentence(topic, code, f)
+    if topic == "exposure" and "scene_value" in f and f.get("faces") is not None:
+        # Its scene's exposure was held back for this photo's own faces (auto._for_faces).
+        sv, v, faces = f["scene_value"], f.get("value", 0.0), level(f["faces"])
+        if sv < 0:
+            text += (f" The other shots of its scene were darkened {stops(sv)}; this one was not, "
+                     f"because its faces ({faces}) would get too dark.")
+        elif abs(v) < 1e-6:
+            text += (f" The other shots of its scene were brightened {stops(sv)}; this one was not, "
+                     f"because its faces ({faces}) are already well lit.")
+        else:
+            text += (f" The other shots of its scene were brightened {stops(sv)}; this one less, "
+                     f"so its faces ({faces}) are not lifted past well lit.")
+    return text, did
+
+
+def _tone_sentence(topic: str, code: str, f: dict) -> tuple[str, bool]:
     v = f.get("value", 0.0)
     changed = abs(v) >= 1e-6
     if changed and topic != "angle" and abs(f.get("own", v)) < 1e-6:

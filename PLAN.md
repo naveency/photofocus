@@ -202,6 +202,66 @@ its per-photo hand work. Items 1-6 are that plan, in order (noted 2026-11-28).
       same rule gives iPhone party photos (Dallas) +0.3 to +0.5. Not tried:
       the app flow on these folders (script only), a shoot of very light
       skin in shade (whether 0.40 is too high for it).
+      The app flow on every shoot, 2026-11-30 (`dev/flow_steps.py`: open,
+      "Scan this folder", automatic RAW source, "Auto adjust all" and its
+      dialog, "Write corrected copies", the editor on the photo with most
+      shadows and most highlights), on copies of the six folders now in
+      Downloads, each from no index. Kept photos / adjusted / seconds for
+      scan, auto adjust, copies: jla 13 / 6 / 4, 1, 5; krc 82 / 60 / 27, 8,
+      19; Dallas (HEIC) 16 / 14 / 15, 4, 6; Thanksgiving 111 / 47 / 19, 9,
+      52 (5 by RawTherapee); riverside 215 / 78 / 43, 24, 285 (59 by
+      RawTherapee); the Google Takeout 827 / 567 / 45, 76, 50. Nothing left
+      to write in five; every index passes SQLite's integrity check. Three
+      things found:
+      (1) *Good photos skipped as "could not be read"*: 2 in Thanksgiving, 3
+      in riverside, always among the first in the Edit grid. The grid and
+      auto adjust make the same cached preview at the same moment, and
+      Windows refuses to replace a file another thread has open
+      (`imaging._save_whole`); auto adjust took the refusal as a photo it
+      could not read. A script never showed it, since no grid is loading
+      there; with the grid's requests imitated it did. Now the refusal
+      counts as done when the picture is there. After: 0 skipped in both, in
+      the app, and in 14 imitated runs. (One of those runs, before the
+      cleanup of the script was made strict, ended with a malformed index;
+      11 runs since and all six app runs are sound. Taken as the script
+      deleting an index in use, not shown to be.)
+      (2) *A scene's exposure given to a photo whose faces are lit.* Old
+      flash photos a minute apart share a scene: DSC01917, face at 0.80,
+      got +0.35 with the others, DSC01883 (0.57) too. The rule from
+      2026-11-29 (faces not lifted past 0.42, not darkened below 0.55) now
+      also holds for the scene's value (`auto._for_faces`), and the Why panel
+      says so. Held back: 3 in the Takeout, 2 in riverside, 1 in
+      Thanksgiving, 0 elsewhere; no other photo's exposure changed.
+      (3) *Faces in shade left alone in long scenes.* Shadows took the
+      scene's middle value, and a scene chains shots under 90 seconds apart:
+      22 shots in the Thanksgiving living room, 24 at the riverside. Where
+      most of them need no lift, the ones with dark faces get none: 37 of
+      215 at the riverside and 12 of 111 at Thanksgiving wanted +0.3 or more
+      and got at least 0.25 less (5 of 82 in krc, 25 of 820 in the Takeout).
+      7C2A1305, +0.5 in the 16, gets 0 in its real folder: the 16 have no
+      long scenes, so they flatter this. Side by side, the photo's own value
+      is the better picture in every one looked at (16). The owner chose
+      each photo's own ("Do it"), judged at the exposure and contrast the
+      photo ends up with (`auto._shadows_for`). Tried alone first, that made
+      bursts uneven: of 43 riverside pairs taken within 3 seconds, 9
+      differed by more than 0.25 (0 against +0.5), because a face is found
+      in one frame and missed in the next, or another face is the one
+      measured (a bag of ice once). So frames no more than 3 seconds apart
+      (`_BURST`, a chain) share the middle value of those with faces, and
+      the Why panel says which. In the app, all six again from no index:
+      every pair within 3 seconds has one value (43 riverside, 38 Takeout,
+      5 Thanksgiving, 2 Dallas, 1 krc); photos given shadows went 22 to 37
+      at Thanksgiving, 34 to 67 at the riverside, 5 to 16 in krc, 3 to 3 in
+      jla, 13 to 13 in Dallas, 361 to 344 in the Takeout (fewer got a
+      neighbour's lift than lost one); photos left 0.25 or more short of
+      their own value: 4 at the riverside, 7 in the Takeout, 0 elsewhere,
+      all in bursts. Times as above; nothing left to write; indexes sound.
+      Exposure, contrast and highlights are still the scene's. Not tried:
+      another burst length than 3 seconds; the lifted copies looked at
+      full size (sheets only).
+      Still not tried: very light skin in shade. None of the six shoots has
+      it (looked through sheets of every folder's lifted faces), so that
+      needs a shoot that does.
 - [ ] **4. Looks and sync.** Save a set of adjustments as a named look; apply it
       to a scene, a selection or the whole folder.
 - [ ] **5. Auto straighten and crop.** Detect the horizon and level it. *Covers
@@ -698,6 +758,12 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
       reasons when pressed; undone, its lines no longer match the sliders and
       are not shown, but auto adjust's earlier reasons for that photo are
       gone.
+- [ ] **R. Files whose name lies about what they are.** Found 2026-11-30 in
+      the Google Takeout: five `.CR2` that are JPEGs (Picasa wrote them) and
+      two `.JPG` that are MP4 videos. They are kept, cannot be read, show as
+      "7 could not be read" and "7 failed", and the Overview says "7 to
+      write" for good. The kind should come from the file's contents when
+      its name does not fit.
 - [ ] **O. Looser matching on request.** Repetitive shots that differ too much
       to be grouped (the same subject from other angles) are only caught by
       hand today. Offer a "find more similar shots" strength for the scan, and

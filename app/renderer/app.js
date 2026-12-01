@@ -313,7 +313,7 @@ const HELP = [
     'Contrast. When the darkest and brightest parts are less than 65 apart, contrast is added to close the gap, up to +30.',
     'Highlights. When more than 8 in 100 parts of the picture have bright surroundings (above 80: a window, a white wall, a lamp, a screen), they are brought down, more the more of them there is, to -50 at most. Only when the brightest parts reach white: a light picture that never gets there would only turn grey.',
     'Shadows. Lifted only for faces still darker than 40 after the exposure change, up to +50. Dark clothes and dark rooms are left dark.',
-    'Photos of one scene (one camera, under 90 seconds apart) share the middle value of their own values, so they match. The Why panel says when a photo got its scene\'s value rather than its own.',
+    'Photos of one scene (one camera, under 90 seconds apart) share the middle value of their own exposure, contrast and highlights, so they match. Shadows are each photo\'s own, since they are for its faces; only shots within 3 seconds of each other share theirs. One exception to the sharing: a photo is never brightened past what its own faces allow, nor darkened when its faces are not bright, even if the rest of its scene is. The Why panel says when a photo got its scene\'s value rather than its own.',
     'Every value is an ordinary slider in Edit. "Undo" beside a line puts that slider back; "Undo auto adjust" puts back every photo you have not changed since.']],
   ['level', 'Leveling', [
     'The angle is read from the long straight lines in the picture: lines that stand (walls, door frames, posts) count most, then lines across it (a horizon, a table edge). When the lines alone do not settle it, the people standing in the picture are asked too. A photo is not turned when the trim would cut into a face near the edge.',
@@ -1661,7 +1661,7 @@ function viewColour(view) {
       body: h('div', {},
         h('p', { class: 'import-line' }, 'Each photo gets the exposure and contrast it needs, bright areas such as windows are brought down, ' +
           'shadows are lifted where faces are in them, and it is turned level where it leans. ' +
-          'Photos taken together get the same tone. White balance is automatic already.'),
+          'Photos taken together get the same exposure and contrast. White balance is automatic already.'),
         h('p', { class: 'import-line' }, (byHand ? `${plural(byHand, 'photo')} you adjusted yourself ${byHand === 1 ? 'is' : 'are'} left alone. ` : '') +
           'Nothing is written until you press "Write corrected copies", and "Undo auto adjust" puts every photo back as it was.')),
       ok: 'Auto adjust',

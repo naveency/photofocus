@@ -149,8 +149,10 @@ Open work, in PLAN.md's order (photo quality first):
 
 1. Auto tone (item 3): exposure, contrast, highlights and shadows are done,
    with blown highlights brought back from the RAW by RawTherapee; tuned on
-   the 16 and checked on every shoot in Downloads (2,779 photos, from a
-   script, not through the app).
+   the 16 and run through the app on all six shoots in Downloads
+   (2026-11-30, `dev/flow_steps.py`). Shadows are each photo's own since
+   then, shared only within a burst (3 seconds). Open: very light skin in
+   shade, which no shoot here has.
 2. Looks and sync (item 4).
 3. Straighten and crop leftovers (item 5): whole-folder leveling, rotating
    several photos from the grid, flipping, cropping by hand.

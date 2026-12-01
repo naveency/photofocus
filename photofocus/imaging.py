@@ -12,6 +12,7 @@ import io
 import os
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -49,7 +50,20 @@ def _save_whole(im: Image.Image, dest: Path, quality: int) -> None:
     tmp = dest.with_name(f"{dest.stem}.{os.getpid()}-{threading.get_ident()}.part")
     try:
         im.save(tmp, "JPEG", quality=quality)
-        os.replace(tmp, dest)
+        # Two threads can make the same picture at once (the Edit grid and auto
+        # adjust, say). Windows refuses to replace a file another thread has
+        # open: the picture is there then, made by the other one, and that is
+        # as good. Only when it is not there is the refusal a failure.
+        for wait in (0.0, 0.05, 0.2, 0.5):
+            time.sleep(wait)
+            try:
+                os.replace(tmp, dest)
+                break
+            except PermissionError:
+                if dest.exists():
+                    break
+        else:
+            raise PermissionError(f"could not write {dest}")
     finally:
         try:
             tmp.unlink()

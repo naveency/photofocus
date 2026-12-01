@@ -28,5 +28,6 @@ CLAUDE.md).
 | `explain_print.py <folder>` | Scans a copy (`--auto` also auto adjusts, `--source auto` sets the RAW source) and prints every sentence the app would show: group lines, the two summaries, each photo's Why panel. For reading the wording of many photos at once. |
 | `why_steps.py <scratch>` | Writes `<scratch>\why_steps.json`, which drives the app through the Why panel, the summaries, hover text and `WHY.txt` on `<scratch>\set16` (a copy of `raw16`). |
 | `app_steps.py <scratch>` | Writes `<scratch>\steps.json`, which drives the desktop app through scan, RAW source, editor, writing copies and TIFF export on `<scratch>\set16c` (a copy of `raw16`). See "Driving the app" in CLAUDE.md. |
+| `flow_steps.py <scratch> <name>` | Writes `<scratch>\<name>-steps.json`, which drives the app through the whole flow on any folder `<scratch>\<name>` by its buttons: scan, automatic RAW source, "Auto adjust all", "Write corrected copies", then the editor on the photos with most shadows and most highlights. Prints counts after each step. |
 
 Figures these produced are recorded in PLAN.md next to the feature they belong to.
