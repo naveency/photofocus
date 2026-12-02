@@ -175,8 +175,14 @@ async function runShots() {
     }
     await sleep(step.wait || 800);
     if (step.name) {
-      const image = await win.webContents.capturePage();
-      fs.writeFileSync(path.join(dir, `${step.name}.png`), image.toPNG());
+      // Capturing fails while the screen is locked or off (UnknownVizError):
+      // say so and go on, so the steps still run and print their results.
+      try {
+        const image = await win.webContents.capturePage();
+        fs.writeFileSync(path.join(dir, `${step.name}.png`), image.toPNG());
+      } catch (e) {
+        console.log(`[${step.name}] no screenshot: ${e.message}`);
+      }
     }
   }
   app.quit();

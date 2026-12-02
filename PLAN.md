@@ -259,9 +259,67 @@ its per-photo hand work. Items 1-6 are that plan, in order (noted 2026-11-28).
       Exposure, contrast and highlights are still the scene's. Not tried:
       another burst length than 3 seconds; the lifted copies looked at
       full size (sheets only).
-      Still not tried: very light skin in shade. None of the six shoots has
-      it (looked through sheets of every folder's lifted faces), so that
-      needs a shoot that does.
+      Very light skin in shade, and faces against a lighter background
+      (2026-12-01, asked by the user: "check the photos in downloads folder
+      if you have any light color skin"). Every main face in the six shoots
+      measured (about 3,700, read only): the riverside has a light-skinned
+      family backlit in open shade (7C2A1717-1720, faces at 0.30-0.34) and a
+      light-skinned woman between two dark-skinned men (7C2A1740-1741, 0.55
+      against 0.13-0.15). Nothing else very light. What auto adjust did with
+      them: the mixed group was right (Shadows +0.5 for the men's faces moved
+      hers 0.55 to 0.56: shadows work on dark surroundings, so a light face
+      beside dark ones is left alone), but the family got Shadows +0.40-0.45
+      and their faces moved only 0.32 to 0.34. Shadows hardly reach a face
+      whose surroundings are a bright park, and exposure was left alone as
+      the middle of the picture (0.46-0.50) is not dark. Not skin: the same
+      happens to any face in shade against a lighter background.
+      Now (`auto.fill_for`, "backlit"): when the *lightest* main face is
+      below 0.35, the picture's middle is 0.12 or more lighter than it, and
+      the biggest face is at least 0.07 of the long side wide, exposure lifts
+      that face 0.6 of the way to 0.42 (at most 0.7 stop), and highlights go
+      down by 0.6 of the lift (at most -0.5) so the background stays where
+      it was. Judging by the lightest face means one well lit face rules it
+      out: the light is fine and darker faces are darker skin (7C2A1740 is
+      untouched). The lift is each photo's own, not the scene's, shared
+      within a burst like shadows; the scene's shared exposure, contrast and
+      highlights are worked out from what each photo would have had without
+      it. The Why panel says "The faces are in shade against a lighter
+      background (the lightest face at 34 of 100, a typical spot at 50 of
+      100): brightened for the faces, with bright areas held down so the
+      background stays as it was", and the summary "had faces against a
+      lighter background brightened".
+      Tried and changed on the way, all six shoots auto adjusted by script
+      with the previous commit and with this, side by side on sheets: with
+      no size limit 233 photos changed, most of them people small in a sunny
+      field or on a bike under a helmet (riverside), whose face is never
+      what the photo is of, and +0.7 there washed out the grass; the face
+      sizes split cleanly (distant figures 0.058 and smaller, the family and
+      close portraits 0.079 and up), hence 0.07. A gap of 0.15 missed
+      7C2A1720 (0.13). Two bugs found by the comparison and fixed: photos
+      the scene darkened lost it (a lift of 0 counted as more than -0.5),
+      and a backlit photo's lift leaked into its scene's shared values.
+      Now, against the previous commit: changed only where backlit, none
+      darker: jla 1 of 13, krc 0 of 82, Dallas 0 of 16, Thanksgiving 12 of
+      111 (portraits on the sofa against the windows), riverside 7 of 215,
+      Takeout 55 of 820 (phone portraits against a wall or the sky). The
+      family's faces 0.32 to 0.37 and 0.30 to 0.36 (+0.45 and +0.5 stop,
+      highlights -0.3), the park kept. Time to auto adjust the Takeout: 108
+      and 113 s before, 114 and 114 s now. In the app from no index on the
+      16: scan 4.6 s, auto adjust 2.2 s (10 of 16 adjusted, 2 "against a
+      lighter background": 7C2A1305 now +0.45 / -0.5 / +0.3, was 0 / -0.5 /
+      +0.5; 7C2A1295 +0.4 / -0.25), copies 37.3 s, 4 by RawTherapee, nothing
+      left to write, index sound. Screenshots looked at.
+      Not tried: very light skin beyond one family (the rule does not read
+      skin tone, so it should not matter, but it is one family); full-size
+      copies (sheets and the editor only); the 0.12 / 0.07 / 0.6 figures
+      beyond these shoots. Not done: people small in a scene stay as dim as
+      before.
+      Also found: the app's screenshot aid stopped at the first capture that
+      failed (UnknownVizError, the screen locked); it now says so and goes
+      on (`app/main.js`). Once, a scratch copy's index was "malformed" right
+      after a script's scan and auto adjust ended on an error in the script;
+      three runs since were sound and it did not happen again (the second
+      such case, see above; cause not found).
 - [ ] **4. Looks and sync.** Save a set of adjustments as a named look; apply it
       to a scene, a selection or the whole folder.
 - [ ] **5. Auto straighten and crop.** Detect the horizon and level it. *Covers

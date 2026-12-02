@@ -151,8 +151,11 @@ Open work, in PLAN.md's order (photo quality first):
    with blown highlights brought back from the RAW by RawTherapee; tuned on
    the 16 and run through the app on all six shoots in Downloads
    (2026-11-30, `dev/flow_steps.py`). Shadows are each photo's own since
-   then, shared only within a burst (3 seconds). Open: very light skin in
-   shade, which no shoot here has.
+   then, shared only within a burst (3 seconds). Faces in shade against a
+   lighter background get an exposure lift of their own, with highlights
+   held (2026-12-01, "backlit" in `auto.py`; found on a light-skinned family
+   at the riverside). Open: people small in a scene stay dim; the figures
+   were set on these six shoots only.
 2. Looks and sync (item 4).
 3. Straighten and crop leftovers (item 5): whole-folder leveling, rotating
    several photos from the grid, flipping, cropping by hand.

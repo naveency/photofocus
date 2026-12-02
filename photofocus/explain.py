@@ -415,7 +415,12 @@ def _tone_sentence(topic: str, code: str, f: dict) -> tuple[str, bool]:
         if changed:
             up = v > 0
             head = f"Exposure {ev_text(v)}: {'brightened' if up else 'darkened'} {stops(v)}."
-            if code == "dark" or (up and code not in ("bright",)):
+            if code == "backlit" and up:
+                top = f.get("top", faces)
+                why = (" The faces are in shade against a lighter background"
+                       + (f" (the lightest face at {level(top)}, a typical spot at {mid})" if top is not None and mid else "")
+                       + ": brightened for the faces, with bright areas held down so the background stays as it was.")
+            elif code == "dark" or (up and code not in ("bright",)):
                 why = (f" The picture was dark overall (a typical spot at {mid}; about 40 looks normal)." if mid else "")
                 held = []
                 if f.get("halved"):
@@ -456,6 +461,10 @@ def _tone_sentence(topic: str, code: str, f: dict) -> tuple[str, bool]:
             _scene_words(f, "0", slider(f.get("own", 0.0))), False
     if topic == "highlights":
         sh = f.get("share")
+        if changed and code == "backlit":
+            return (f"Highlights {slider(v)}: the exposure was raised for faces in shade; bright areas are brought "
+                    "down to match, so the background stays as it was.") + \
+                _scene_words(f, slider(v), slider(f.get("own", 0.0))), True
         if changed:
             what = (f"{share(sh)} of the picture is bright surroundings (a window, a white wall, a lamp or a screen)"
                     if sh is not None else "a large part of the picture is bright")
@@ -892,13 +901,17 @@ def auto_summary(conn, root: Path | None = None) -> list[dict]:
     groups = [
         ("highlights", lambda f: f["value"] < 0, "had bright windows, walls or lamps brought down", None),
         ("shadows", lambda f: f["value"] > 0, "had faces in shade lifted", None),
-        ("exposure", lambda f: f["value"] > 0, "were brightened", "was brightened"),
+        ("exposure", lambda f: f["value"] > 0 and f.get("top") is not None,
+         "had faces against a lighter background brightened", "had faces against a lighter background brightened"),
+        ("exposure", lambda f: f["value"] > 0 and f.get("top") is None, "were brightened", "was brightened"),
         ("exposure", lambda f: f["value"] < 0, "were darkened", "was darkened"),
         ("contrast", lambda f: f["value"] > 0, "were flat and got more contrast", "was flat and got more contrast"),
         ("angle", lambda f: True, "were turned level", "was turned level"),
     ]
     for topic, test, many, one in groups:
-        ids = [fid for fid in changed if (h := holds(fid, topic)) and test(h[1])]
+        # Highlights held down for a backlit lift are said with the lift.
+        ids = [fid for fid in changed if (h := holds(fid, topic)) and test(h[1])
+               and not (topic == "highlights" and h[0] == "backlit")]
         if ids:
             lines.append({"text": f"{len(ids)} {(one or many) if len(ids) == 1 else many}.", "ids": ids, "sub": True})
     shared = [fid for fid in changed if any((h := holds(fid, t)) and h[1].get("from_scene") for t in TONE[:4])]

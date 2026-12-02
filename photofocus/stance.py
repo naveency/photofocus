@@ -109,11 +109,19 @@ def face_light(im: Image.Image) -> float | None:
     """How bright the faces in the picture are, 0 black .. 1 white (the middle
     face when there are several), or None when there are none. Background
     faces are left out, as everywhere else."""
+    found = face_levels(im)
+    return float(np.median([f[0] for f in found])) if found else None
+
+
+def face_levels(im: Image.Image) -> list[tuple[float, float]]:
+    """(brightness 0 black .. 1 white, width as a share of the picture's long
+    side) of each main face in the picture, in no particular order; empty when
+    there are none."""
     rgb = np.asarray(im.convert("RGB"))
     with _Lent() as reader:
         boxes = [b for b in reader._detect(rgb) if b[2] >= faces._MIN_FACE_PX]
     if not boxes:
-        return None
+        return []
     biggest = max(b[2] for b in boxes)
     found = []
     for x, y, w, h, _score in boxes:
@@ -122,8 +130,9 @@ def face_light(im: Image.Image) -> float | None:
         # The middle of the box: skin, without hair and background.
         part = rgb[int(max(0, y + 0.25 * h)):int(y + 0.75 * h), int(max(0, x + 0.25 * w)):int(x + 0.75 * w)]
         if part.size:
-            found.append(float(np.median(part @ np.array([0.2126, 0.7152, 0.0722]))) / 255.0)
-    return float(np.median(found)) if found else None
+            found.append((float(np.median(part @ np.array([0.2126, 0.7152, 0.0722]))) / 255.0,
+                          float(w) / max(rgb.shape[:2])))
+    return found
 
 
 def face_boxes(im: Image.Image) -> list[tuple[float, float, float, float]]:

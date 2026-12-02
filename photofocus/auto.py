@@ -57,6 +57,13 @@ _WHITE_FROM, _WHITE_FULL = 0.90, 0.95   # how near white the brightest parts mus
 _SHADOW_FACE = 0.40  # faces darker than this, after exposure, get their shadows lifted ...
 _SHADOW_SLOPE, _MAX_SHADOWS = 5.0, 0.5   # ... by this much per unit they fall short, at most
 _LEAST_REGION = 0.1  # smaller highlights or shadows are not worth it
+# Backlit: every main face in shade while the picture around is clearly lighter
+# (a window, a white wall, the sky or a sunny field behind). Shadows alone hardly
+# reach such faces, since what surrounds them is not dark, so exposure lifts the
+# lightest face part of the way to well lit and highlights hold the background.
+_BACKLIT_GAP = 0.12  # the picture's middle at least this much lighter than the lightest face
+_FILL_HOLD = 0.6     # highlights brought down by this much of the exposure lift
+_FILL_FACE = 0.07    # the biggest face at least this wide, as a share of the long side: a photo of people, not a scene with people far off in it
 _BURST = 3.0         # seconds: frames no further apart than this share their shadows
 # Photos read at once by "Auto adjust all". Each reads its faces and the
 # people in it with models of its own (stance.py), which spread one photo's
@@ -68,13 +75,32 @@ def _linear(v: float) -> float:
     return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
 
 
-def tone(im: Image.Image, faces: float | None = None, why: dict | None = None) -> dict:
+def fill_for(top: float, mid: float, size: float = 1.0) -> float:
+    """The exposure lift for a backlit picture whose lightest main face is at
+    `top` and whose middle is at `mid`, or 0 when it is not backlit. Judged on
+    the lightest face: when any face is well lit, the light is fine and darker
+    faces are darker skin."""
+    if top >= _FACE_DARK or mid < _DARK or mid - top < _BACKLIT_GAP or size < _FILL_FACE:
+        return 0.0
+    ev = min(_MAX_UP, math.log2(_linear(_FACE_LIT) / _linear(max(top, 0.02))) * _PART)
+    return round(ev * 20) / 20 if ev >= _LEAST_EV else 0.0
+
+
+def hold_for(fill: float) -> float:
+    """The highlights that keep a bright background where it was under this lift."""
+    return -round(min(_MAX_HL, fill * _FILL_HOLD) * 20) / 20 if fill else 0.0
+
+
+def tone(im: Image.Image, faces: float | None = None, why: dict | None = None,
+         top: float | None = None, size: float | None = None) -> dict:
     """{"exposure", "contrast", "highlights", "shadows"} for a picture that is
     already white balanced.
 
-    `faces` is how bright the faces in it are, when it has any. The faces are
-    what such a photo is of: one whose faces are well lit is not darkened for
-    a bright wall behind them, nor brightened for a dark one.
+    `faces` is how bright the faces in it are, when it has any (the middle
+    face), and `top` how bright the lightest of them is. The faces are what
+    such a photo is of: one whose faces are well lit is not darkened for a
+    bright wall behind them, nor brightened for a dark one; one whose faces are
+    all in shade against a lighter background is brightened for them.
 
     `why`, when given, is filled with {topic: (code, figures)}: what each value
     was decided on, for explain.py."""
@@ -114,7 +140,31 @@ def tone(im: Image.Image, faces: float | None = None, why: dict | None = None) -
     if abs(ev) < _LEAST_EV and code in ("dark", "bright"):
         code = "small"
     ev = round(ev * 20) / 20 if abs(ev) >= _LEAST_EV else 0.0
+    fill = fill_for(top, mid, size or 0.0) if faces is not None and top is not None else 0.0
+    if fill and fill > ev:
+        # `plain` is what the picture would have got without its faces in
+        # shade: what it counts for when its scene's shared value is worked out.
+        ex = {"mid": ex["mid"], "faces": ex["faces"], "top": round(top, 3), "size": round(size, 3), "plain": ev}
+        ev, code = fill, "backlit"
+    if code == "backlit":
+        # Contrast and highlights as they would have been without the lift:
+        # what this photo counts for in its scene's shared values.
+        plain_why: dict = {}
+        plain_contrast, plain_hl, _sh = _after(rgb, faces, ex["plain"], low, high, plain_why)
+        ex |= {"plain_contrast": plain_contrast, "plain_hl": plain_hl, "plain_hl_why": list(plain_why["highlights"])}
     why["exposure"] = (code, ex)
+    contrast, hl, sh = _after(rgb, faces, ev, low, high, why)
+    hold = hold_for(ev if code == "backlit" else 0.0)
+    if hold < hl:
+        why["highlights"] = ("backlit", {"fill": ev})
+        hl = hold
+    return {"exposure": ev, "contrast": contrast, "highlights": hl, "shadows": sh}
+
+
+def _after(rgb: Image.Image, faces: float | None, ev: float, low: float, high: float,
+           why: dict) -> tuple[float, float, float]:
+    """(contrast, highlights, shadows) for a small picture once this exposure
+    is set; `low` and `high` are its darkest and brightest parts before it."""
     if ev:
         lut = np.array(adjust._tone_lut(adjust.DEFAULT | {"exposure": ev})) / 255.0
         low, high = float(lut[round(low * 255)]), float(lut[round(high * 255)])
@@ -123,7 +173,7 @@ def tone(im: Image.Image, faces: float | None = None, why: dict | None = None) -
     contrast = round(contrast * 50) / 50
     why["contrast"] = ("flat" if contrast else "normal", {"low": round(low, 3), "high": round(high, 3)})
     hl, sh = _regions(rgb, faces, ev, contrast, why)
-    return {"exposure": ev, "contrast": contrast, "highlights": hl, "shadows": sh}
+    return contrast, hl, sh
 
 
 def _regions(rgb: Image.Image, faces: float | None, ev: float, contrast: float,
@@ -188,10 +238,12 @@ def _tone_of(conn, root: Path, file_id: int, current: dict, why: dict | None = N
         return None
     try:
         from photofocus import stance
-        faces = stance.face_light(res[0])
+        levels = stance.face_levels(res[0])
     except Exception:  # noqa: BLE001 - no face model: the whole picture is judged
-        faces = None
-    return tone(res[0], faces, why)
+        levels = []
+    faces = statistics.median(f[0] for f in levels) if levels else None
+    return tone(res[0], faces, why, max(f[0] for f in levels) if levels else None,
+                max(f[1] for f in levels) if levels else None)
 
 
 def _shadows_for(faces: float, ev: float, contrast: float) -> tuple[float, float]:
@@ -222,6 +274,20 @@ def _for_faces(ev: float, faces: float | None, own: float) -> float:
     elif ev < 0 and faces < _FACE_BRIGHT:
         return 0.0
     return ev
+
+
+def _bursts(scene: list[dict], found: dict[int, dict]) -> list[list[int]]:
+    """The photos of a scene that were read, in bursts: frames no more than
+    `_BURST` seconds apart, chained. Photos without a time are each alone."""
+    out: list[list[int]] = []
+    last = 0.0
+    for it in sorted((it for it in scene if it["id"] in found), key=lambda it: it.get("t") or 0.0):
+        if it.get("t") and out and out[-1] and last and it["t"] - last <= _BURST:
+            out[-1].append(it["id"])
+        else:
+            out.append([it["id"]])
+        last = it.get("t") or 0.0
+    return out
 
 
 def _record(conn, file_id: int, why: dict, own: dict, applied: dict, before: dict, scene_n: int) -> None:
@@ -357,24 +423,67 @@ def run(conn, root: Path, progress=None) -> dict:
         found = found_in.get(number, {})
         if not found:
             continue
-        ev = statistics.median(f["exposure"] for f in found.values())
-        contrast = statistics.median(f["contrast"] for f in found.values())
+        # The scene shares what its photos would have got without a backlit
+        # lift and its hold: those are each photo's own (below).
+        for f in found.values():
+            ex_code, ex_facts = f["why"].get("exposure", ("", {}))
+            lifted = ex_code == "backlit"
+            f["plain_ev"] = ex_facts["plain"] if lifted else f["exposure"]
+            f["plain_hl"] = ex_facts["plain_hl"] if lifted else f["highlights"]
+            f["plain_contrast"] = ex_facts["plain_contrast"] if lifted else f["contrast"]
+        ev = statistics.median(f["plain_ev"] for f in found.values())
+        contrast = statistics.median(f["plain_contrast"] for f in found.values())
         # The middle of two values can fall below what is worth a change.
-        hl = statistics.median(f["highlights"] for f in found.values())
+        hl = statistics.median(f["plain_hl"] for f in found.values())
         hl = hl if abs(hl) >= _LEAST_REGION else 0.0
         shared, contrast = round(ev * 20) / 20, round(contrast * 50) / 50
+        bursts = _bursts(scenes[number], found)
+        # A backlit photo's lift is for its own faces, as shadows are: not the
+        # scene's, but shared by the frames of a burst (a face found in one
+        # frame and missed in the next must not make them differ).
+        for f in found.values():
+            f["fill"] = f["exposure"] if f["why"].get("exposure", ("",))[0] == "backlit" else 0.0
+        for burst in bursts:
+            faced = [found[i]["fill"] for i in burst if found[i]["why"].get("exposure", ("", {}))[1].get("faces") is not None]
+            if len(burst) > 1 and faced:
+                fill = round(statistics.median(faced) * 20) / 20
+                fill = fill if fill >= _LEAST_EV else 0.0
+                for i in burst:
+                    if fill != found[i]["fill"] or fill:
+                        code, facts = found[i]["why"].get("exposure", ("normal", {}))
+                        found[i]["why"]["exposure"] = (code, facts | {"burst_n": len(burst)})
+                    found[i]["fill"] = fill
         for fid, f in found.items():
             code, facts = f["why"].get("exposure", ("normal", {}))
-            mine = f["ev"] = _for_faces(shared, facts.get("faces"), f["exposure"])
-            if mine != shared:   # said in the Why panel (explain.py)
-                f["why"]["exposure"] = (code, facts | {"scene_value": shared})
+            mine = f["ev"] = _for_faces(shared, facts.get("faces"), f["plain_ev"])
+            lifted = code == "backlit"
+            if lifted:
+                # Its own highlights and contrast, as said in the Why panel and
+                # set against the scene's, are those without the lift.
+                f["why"]["highlights"] = tuple(facts["plain_hl_why"])
+                f["highlights"], f["contrast"] = f["plain_hl"], f["plain_contrast"]
+            if f["fill"] and f["fill"] > mine:
+                mine = f["ev"] = f["fill"]
+                if not lifted:
+                    f["why"]["exposure"] = ("backlit", facts)
+                f["hl"] = min(hl, hold_for(f["fill"]))
+                if f["hl"] < hl:
+                    f["why"]["highlights"] = ("backlit", {"fill": f["fill"]})
+                    f["highlights"] = f["hl"]
+            else:
+                f["hl"] = hl
+                if lifted:   # its burst outvoted it: an ordinary photo of its scene
+                    f["why"]["exposure"] = ("normal", {k: v for k, v in facts.items()
+                                                       if k in ("mid", "faces", "burst_n")})
+                if mine != shared:   # said in the Why panel (explain.py)
+                    f["why"]["exposure"] = (f["why"]["exposure"][0], f["why"]["exposure"][1] | {"scene_value": shared})
             # Shadows are not the scene's: they are for a photo's faces, and
             # a scene is a stretch of time (22 different shots in one living
             # room), where the faces that need a lift were outvoted by those
             # that do not. They are judged at the exposure and contrast the
             # photo ends up with, the scene's.
             faces = facts.get("faces")
-            if faces is not None and (mine != f["exposure"] or contrast != f["contrast"]):
+            if faces is not None and (lifted or mine != f["exposure"] or contrast != f["contrast"]):
                 f["shadows"], lit = _shadows_for(faces, mine, contrast)
                 f["why"]["shadows"] = ("dim_faces" if f["shadows"] else "faces_lit", {"face": round(lit, 3)})
             f["sh"] = f["shadows"]
@@ -382,12 +491,7 @@ def run(conn, root: Path, progress=None) -> dict:
         # same light, where a face is found in one frame and missed in the
         # next (turned away, blurred), or another face is the one measured.
         # The middle value of the frames with faces goes to all of them.
-        burst: list[int] = []
-        for it in sorted((it for it in scenes[number] if it["id"] in found), key=lambda it: it.get("t") or 0.0) + [None]:
-            if it is not None and it.get("t") and (not burst or it["t"] - last <= _BURST):
-                burst.append(it["id"])
-                last = it["t"]
-                continue
+        for burst in bursts:
             faced = [found[i]["shadows"] for i in burst if found[i]["why"].get("shadows", ("",))[0] != "no_faces"]
             if len(burst) > 1 and faced:
                 sh = round(statistics.median(faced) * 20) / 20
@@ -396,12 +500,10 @@ def run(conn, root: Path, progress=None) -> dict:
                     code, facts = found[i]["why"].get("shadows", ("no_faces", {}))
                     found[i]["sh"] = sh
                     found[i]["why"]["shadows"] = (code, facts | {"burst_n": len(burst)})
-            burst = [it["id"]] if it is not None and it.get("t") else []
-            last = it["t"] if burst else 0.0
         for fid, f in found.items():
             new = adjust.normalise(adjust.normalise(f["before"]) | {
                 "exposure": f["ev"], "contrast": contrast,
-                "highlights": round(hl * 20) / 20, "shadows": f["sh"], "angle": f["angle"]})
+                "highlights": round(f["hl"] * 20) / 20, "shadows": f["sh"], "angle": f["angle"]})
             adjust.save(conn, [fid], new)
             _record(conn, fid, f["why"], f, new, f["before"], len(found))
             if adjust.is_default(new):
