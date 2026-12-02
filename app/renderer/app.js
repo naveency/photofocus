@@ -43,6 +43,7 @@ const S = {
   allType: 'all',      // its second filter: 'all', 'photo' or 'video'
   reviewType: 'all',   // the same second filter on the Review tab
   dest: null, uploadWhat: 'fixed',   // the Upload tab: destinations, and what to send
+  looks: null,         // this folder's looks (loaded when first needed)
   allSel: new Set(),   // file ids ticked there
   info: false,         // the Details panel beside a large photo: open or closed
   infoGroups: new Set(),   // which of its groups are open
@@ -268,6 +269,10 @@ function fillWhy(box, fileId, ctx) {
         const label = a.key === 'amount' ? (a.to === 0 ? 'Turn off' : 'Back to full') : 'Undo';
         return button(label, `Set ${a.key} back to what it was before`, () => ctx.set(a.key, a.to));
       }
+      if (a.do === 'set_many') {
+        if (!ctx.setMany) return button('Change in Edit', 'Open this photo in the editor', () => { leave(); openInEditor(fileId); });
+        return button('Undo', 'Put these settings back to what they were before', () => ctx.setMany(a.to));
+      }
       if (a.do === 'source') {
         if (!ctx.source) return button('Change in Edit', 'Open this photo in the editor', () => { leave(); openInEditor(fileId); });
         return button(a.to === 'camera' ? 'Use the camera\'s picture' : 'As the folder',
@@ -321,6 +326,12 @@ const HELP = [
     'Shadows. Lifted only for faces still darker than 40 after the exposure change, up to +50. Dark clothes and dark rooms are left dark.',
     'Photos of one scene (one camera, under 90 seconds apart) share the middle value of their own exposure, contrast and highlights, so they match. Shadows are each photo\'s own, since they are for its faces; only shots within 3 seconds of each other share theirs. One exception to the sharing: a photo is never brightened past what its own faces allow, nor darkened when its faces are not bright, even if the rest of its scene is. The Why panel says when a photo got its scene\'s value rather than its own.',
     'Every value is an ordinary slider in Edit. "Undo" beside a line puts that slider back; "Undo auto adjust" puts back every photo you have not changed since.']],
+  ['looks', 'Looks and copied settings', [
+    'A look is a set of slider values with a name. It carries only the settings that were ticked when it was saved. Applying it sets those on each photo and leaves the photo\'s other settings alone: a look of warmth and saturation goes over the exposure auto adjust gave each photo.',
+    '"Copy to other photos" in Edit does the same without a name: the ticked settings of one photo go to its scene, to the photos ticked on All photos, or to every kept photo. Leveling and rotation are never part of either; they are each photo\'s own.',
+    'A photo that has only a look on it is still auto adjusted by "Auto adjust all", and what the look set stays. A setting you move by hand afterwards is yours again.',
+    '"Undo" beside the line puts this photo\'s settings back; "Undo look" on the Edit tab puts back every photo the last look or copy changed that you have not changed since. Press it again for the one before: up to 20 looks and copies back, newest first.',
+    'Looks are kept with the folder they were made in. To use them on another shoot: "Apply a look", then "Export looks" writes them to a file, and "Import looks" in the other folder reads it. An imported look of a name the folder already has replaces that one.']],
   ['level', 'Leveling', [
     'The angle is read from the long straight lines in the picture: lines that stand (walls, door frames, posts) count most, then lines across it (a horizon, a table edge). When the lines alone do not settle it, the people standing in the picture are asked too. A photo is not turned when the trim would cut into a face near the edge.',
     'Turns up to 10 degrees either way; under 0.3 degrees is left alone. Turning trims the edges a little.']],
@@ -482,7 +493,7 @@ async function selectFolder(path) {
   S.across = false;
   S.root = path;
   S.tab = 'overview';
-  S.summary = S.groups = S.photos = S.all = S.dest = null;
+  S.summary = S.groups = S.photos = S.all = S.dest = S.looks = null;
   S.editing = null;
   S.filter = 'all';
   S.place = {}; S.shownKey = null; S.restoreTo = null;
@@ -1227,6 +1238,9 @@ function viewPhotos(view) {
     h('button', { class: 'btn small', disabled: !S.allSel.size, onclick: () => { S.allSel.clear(); render(); } }, 'Untick all'),
     h('button', { class: 'btn small danger', disabled: !S.allSel.size, onclick: () => setPicked([...S.allSel], 'move') }, 'Set aside'),
     h('button', { class: 'btn small', disabled: !S.allSel.size, onclick: () => setPicked([...S.allSel], 'keeper') }, 'Keep'),
+    h('button', { class: 'btn small', disabled: !S.allSel.size || busy(),
+      title: 'Give a saved look to the ticked photos. Photos set aside and videos are left out.',
+      onclick: () => chooseLook([...S.allSel]) }, 'Apply a look…'),
     S.all.some((p) => p.kind === 'raw') ? h('button', {
       class: 'btn small', disabled: !S.allSel.size || busy(),
       title: 'Write the ticked RAW photos as 16-bit TIFFs, developed from the sensor data with their adjustments, for an editor or a print lab. About 200 MB each.',
@@ -1827,12 +1841,239 @@ const SLIDERS = [
 ];
 const signed = (v) => `${v > 0 ? '+' : ''}${Math.round(v)}`;
 const adjKey = (adj) => JSON.stringify(adj || {});
+// What the grid says of an adjusted photo: by auto adjust, by a look (its name), by both, or by hand.
+const adjTag = (p) => {
+  const look = p.look && (p.look.length > 18 ? `${p.look.slice(0, 17)}…` : p.look);
+  return p.auto ? (look ? `auto + ${look}` : 'auto') : look || 'adjusted';
+};
+
+// ---------------------------------------------------------------- looks and sync
+// A look is a named set of slider values, kept with the folder it was made in
+// (and taken to another by export and import). It carries only the settings ticked when it was saved; applying it
+// sets those and leaves a photo's other settings alone. Sync is the same
+// without a name: the ticked settings of one photo copied to others.
+const LOOK_LABEL = { amount: 'White balance correction', temp: 'Warmth', tint: 'Tint', exposure: 'Exposure',
+  contrast: 'Contrast', highlights: 'Highlights', shadows: 'Shadows', saturation: 'Saturation' };
+const lookValue = (key, v) => SLIDERS.find(([k]) => k === key)[3](v);
+const lookWords = (values) => Object.keys(LOOK_LABEL).filter((k) => k in values)
+  .map((k) => `${LOOK_LABEL[k]} ${lookValue(k, values[k])}`).join(', ');
+
+async function loadLooks(fileId) {
+  const d = await api(`/api/looks?${query(fileId ? { root: S.root, id: fileId } : { root: S.root })}`);
+  S.looks = d.looks;
+  return d;
+}
+
+/** One of several, as a list of radio buttons: [[value, label, sub, extra]]. `pick.value` holds the choice. */
+function radioList(name, options, pick) {
+  return h('div', { class: 'radio-list' }, options.map(([value, label, sub, extra]) => h('label', { class: 'radio-row' },
+    h('input', { type: 'radio', name, checked: pick.value === value, onchange: () => { pick.value = value; } }),
+    h('span', { class: 'grow' }, h('span', { class: 'radio-main' }, label), sub ? h('span', { class: 'radio-sub' }, sub) : null),
+    extra || null)));
+}
+
+/** The photos a look or a sync can go to from here: [[key, label, body for the request]]. */
+function lookTargets(source) {
+  const kept = new Set((S.photos || []).map((p) => p.file_id));
+  const not = (ids) => ids.filter((id) => id !== (source && source.file_id));
+  const out = [];
+  if (source) {
+    const mates = not(S.photos.filter((x) => x.scene === source.scene).map((x) => x.file_id));
+    if (mates.length) out.push(['scene', `The other ${plural(mates.length, 'photo')} of this scene`, { file_ids: mates }]);
+  }
+  const ticked = not([...S.allSel].filter((id) => kept.has(id)));
+  if (ticked.length) out.push(['ticked', `The ${plural(ticked.length, 'photo')} ticked on All photos`, { file_ids: ticked }]);
+  if (S.editIds) {
+    const shown = not(S.editIds.ids.filter((id) => kept.has(id)));
+    if (shown.length) out.push(['shown', `The ${plural(shown.length, 'photo')} the Edit tab is showing only`, { file_ids: shown }]);
+  }
+  const all = not([...kept]);
+  if (all.length) out.push(['all', source ? `Every other kept photo (${all.length})` : `Every kept photo (${all.length})`, { file_ids: all }]);
+  return out;
+}
+
+/** Send a look or a sync to the engine, then show what the photos now have. */
+async function sendLook(body, what) {
+  if (busy()) { toast('Wait for the current job to finish, or stop it.'); return false; }
+  try {
+    const r = await api('/api/looks/apply', { root: S.root, ...body });
+    toast(r.changed
+      ? `${what} applied to ${plural(r.changed, 'photo')}${r.same ? `; ${r.same} had it already` : ''}. ` +
+        `${r.changed === 1 ? 'Its' : 'Their'} other settings are as they were. "Undo look" on the Edit tab puts ${r.changed === 1 ? 'it' : 'them'} back.`
+      : r.same ? `Nothing changed: ${r.same === 1 ? 'the photo has' : `all ${r.same} photos have`} these settings already.`
+        : 'None of those photos is a kept photo that gets a corrected copy.');
+  } catch (e) { toast(e.message); return false; }
+  S.all = null;
+  S.stamp = Date.now();
+  await loadPhotos();
+  refresh();
+  return true;
+}
+
+/** Write this folder's looks to a file. `file` is asked for when not given. True when written. */
+async function exportLooks(file) {
+  const folder = S.root.split(/[\\/]/).filter(Boolean).pop() || 'Photo Focus';
+  file = file || await window.host.pickFile({ save: true, title: 'Export this folder\'s looks', kind: 'Photo Focus looks', name: `${folder} looks.json` });
+  if (!file) return false;
+  try {
+    const r = await api('/api/looks/export', { root: S.root, path: file });
+    toast(`${plural(r.n, 'look')} written to ${r.path}. In another folder: "Apply a look", then "Import looks".`);
+    return true;
+  } catch (e) { toast(e.message); return false; }
+}
+
+/** Add the looks of an exported file to this folder's. True when some came in. */
+async function importLooks(file) {
+  file = file || await window.host.pickFile({ title: 'Import looks from a file', kind: 'Photo Focus looks' });
+  if (!file) return false;
+  try {
+    const r = await api('/api/looks/import', { root: S.root, path: file });
+    S.looks = r.looks;
+    toast(`${plural(r.added + r.replaced, 'look')} imported` +
+      (r.replaced ? ` (${r.replaced} replaced ${r.replaced === 1 ? 'one' : 'ones'} of the same name)` : '') + `: ${r.names.join(', ')}.`);
+    return true;
+  } catch (e) { toast(e.message); return false; }
+}
+
+/** Choose a look and the photos it goes to. `ids`, when given, are the photos (no choice of target). */
+async function chooseLook(ids) {
+  try { await loadLooks(); } catch (e) { toast(e.message); return; }
+  if (!S.looks.length) {
+    let came = false;
+    await ask({ title: 'No looks in this folder yet', info: true, ok: 'OK',
+      body: h('div', {},
+        h('p', {}, 'A look is a set of adjustments with a name, such as "Warm evening", that you can give to many photos at once.'),
+        h('p', {}, 'To make one: open a photo in Edit, set the sliders as you like them, and press "Save as look".'),
+        h('p', {}, 'Looks are kept with the folder they were made in. To bring some from another folder, export them there and import the file here.'),
+        h('div', { class: 'look-buttons' }, h('button', { class: 'btn', title: 'Read looks from a file exported in another folder',
+          onclick: async () => { came = await importLooks(); if (came) closeModal(); } }, 'Import looks…'))) });
+    if (came) { render(); await chooseLook(ids); }
+    return;
+  }
+  if (!S.photos) await loadPhotos();
+  const targets = ids ? [] : lookTargets(null);
+  if (!ids && !targets.length) { toast('No kept photos to apply a look to.'); return; }
+  const look = { value: S.looks[0].id }, target = { value: targets.length ? targets[0][0] : null };
+  const list = h('div', {});
+  const fill = () => list.replaceChildren(radioList('look', S.looks.map((l) => [l.id, l.name, lookWords(l.values),
+    h('button', { class: 'btn small', title: 'Remove this look from the folder. Photos that have it keep their settings.',
+      onclick: async (e) => {
+        e.preventDefault();
+        try { S.looks = (await api('/api/looks/remove', { root: S.root, id: l.id })).looks; } catch (err) { toast(err.message); return; }
+        if (!S.looks.length) { closeModal(); return; }
+        if (!S.looks.some((x) => x.id === look.value)) look.value = S.looks[0].id;
+        fill();
+      } }, 'Remove')]), look));
+  fill();
+  const n = ids ? ids.length : 0;
+  const ok = await ask({
+    title: ids ? `Apply a look to ${plural(n, 'ticked photo')}` : 'Apply a look',
+    body: h('div', {},
+      list,
+      h('div', { class: 'look-buttons' },
+        h('button', { class: 'btn small', title: 'Write this folder\'s looks to a file, to use them in another folder',
+          onclick: (e) => { e.preventDefault(); exportLooks(); } }, 'Export looks…'),
+        h('button', { class: 'btn small', title: 'Add the looks of a file exported in another folder',
+          onclick: async (e) => { e.preventDefault(); if (await importLooks()) fill(); } }, 'Import looks…')),
+      targets.length ? h('p', { class: 'form-head' }, 'To') : null,
+      targets.length ? radioList('look-target', targets.map(([key, label]) => [key, label]), target) : null,
+      h('p', { class: 'import-line small-text' }, 'A look sets only the settings listed under its name. Everything else about each photo stays: ' +
+        'the exposure auto adjust gave it, its leveling, its rotation. Nothing is written until you press "Write corrected copies".')),
+    ok: 'Apply',
+  });
+  const chosen = S.looks.find((l) => l.id === look.value);
+  render();   // the editor's list, after a look was removed or imported
+  if (!ok || !chosen) return;
+  const body = ids ? { file_ids: ids } : targets.find(([key]) => key === target.value)[2];
+  if (await sendLook({ look: chosen.id, ...body }, `"${chosen.name}"`) && ids) { S.allSel.clear(); render(); }
+}
+
+/** Ticks for the settings a look or a sync carries, from one photo's adjustment. */
+function settingTicks(adj, defaults, mine) {
+  const keys = Object.keys(LOOK_LABEL);
+  const changed = keys.filter((k) => Math.abs(adj[k] - defaults[k]) > 1e-6);
+  const on = new Set(mine.length ? mine : changed);
+  const box = h('div', { class: 'tick-list' }, keys.map((k) => h('label', { class: 'radio-row' },
+    h('input', { type: 'checkbox', checked: on.has(k), onchange: (e) => { if (e.target.checked) on.add(k); else on.delete(k); } }),
+    h('span', { class: 'grow radio-main' }, LOOK_LABEL[k]),
+    h('span', { class: `radio-sub${changed.includes(k) ? ' set' : ''}` }, lookValue(k, adj[k])))));
+  return { box, keys: () => keys.filter((k) => on.has(k)) };
+}
+
+async function saveLook(p, adj, defaults) {
+  let d;
+  try { d = await loadLooks(p.file_id); } catch (e) { toast(e.message); return; }
+  const ticks = settingTicks(adj, defaults, d.mine || []);
+  const name = h('input', { type: 'text', class: 'wide-input', maxlength: 60, placeholder: 'For example: Warm evening' });
+  const note = h('p', { class: 'import-line small-text' });
+  name.addEventListener('input', () => {
+    const clash = S.looks.some((l) => l.name.toLowerCase() === name.value.trim().toLowerCase());
+    note.textContent = clash ? 'There is a look of this name already: it will be replaced.' : '';
+  });
+  const ok = await ask({
+    title: 'Save as look',
+    body: h('div', {},
+      h('label', { class: 'form-row' }, h('span', {}, 'Name'), name),
+      h('p', { class: 'form-head' }, 'What the look sets'),
+      ticks.box,
+      h('p', { class: 'import-line small-text' }, 'Ticked to begin with: what is set on this photo other than by auto adjust. A setting left unticked is not part of the look, ' +
+        'so each photo keeps its own (the exposure auto adjust chose for it, for instance). Leveling and rotation are never part of a look.'),
+      note),
+    ok: 'Save look',
+  });
+  if (!ok) return;
+  const values = Object.fromEntries(ticks.keys().map((k) => [k, adj[k]]));
+  try {
+    const r = await api('/api/looks/save', { root: S.root, name: name.value, values });
+    S.looks = r.looks;
+    toast(`Look "${r.look.name}" saved with this folder: "Apply a look" on the Edit tab, or in the editor. "Export looks" there takes it to another folder.`);
+    render();
+  } catch (e) { toast(e.message); }
+}
+
+async function syncFrom(p, adj, defaults) {
+  let d;
+  try { d = await loadLooks(p.file_id); } catch (e) { toast(e.message); return; }
+  const targets = lookTargets(p);
+  if (!targets.length) { toast('There are no other kept photos to copy to.'); return; }
+  const ticks = settingTicks(adj, defaults, d.mine || []);
+  const target = { value: targets[0][0] };
+  const ok = await ask({
+    title: 'Copy settings to other photos',
+    body: h('div', {},
+      h('p', { class: 'form-head' }, 'Copy from this photo'),
+      ticks.box,
+      h('p', { class: 'form-head' }, 'To'),
+      radioList('sync-target', targets.map(([key, label]) => [key, label]), target),
+      h('p', { class: 'import-line small-text' }, 'Ticked to begin with: what is set on this photo other than by auto adjust. A setting left unticked is not copied, ' +
+        'so each photo keeps its own. Leveling and rotation are never copied.')),
+    ok: 'Copy',
+  });
+  if (!ok) return;
+  if (!ticks.keys().length) { toast('Nothing was ticked, so nothing was copied.'); return; }
+  await sendLook({ source: p.file_id, keys: ticks.keys(), ...targets.find(([key]) => key === target.value)[2] }, 'Settings');
+}
+
+async function undoLook() {
+  if (busy()) { toast('Wait for the current job to finish, or stop it.'); return; }
+  try {
+    const r = await api('/api/looks/undo', { root: S.root });
+    const next = r.look_undo;
+    toast(`${r.label ? `${r.label[0].toUpperCase()}${r.label.slice(1)} undone: ` : ''}${plural(r.restored, 'photo')} put back as ${r.restored === 1 ? 'it was' : 'they were'}` +
+      (r.kept ? `; ${r.kept} changed since left alone.` : '.') +
+      (next ? ` "Undo look" again undoes ${next.label}.` : ''));
+  } catch (e) { toast(e.message); return; }
+  S.all = null;
+  S.stamp = Date.now();
+  await loadPhotos();
+  refresh();
+}
 
 async function loadPhotos() {
   try {
     const d = await api(`/api/photos?${query({ root: S.root })}`);
     S.photos = d.photos;
-    S.photoMeta = { defaults: d.defaults, ranges: d.ranges, autoUndoable: d.auto_undoable || 0 };
+    S.photoMeta = { defaults: d.defaults, ranges: d.ranges, autoUndoable: d.auto_undoable || 0, lookUndo: d.look_undo || null };
   } catch (e) { S.photos = []; toast(e.message); }
   if (S.tab === 'colour') render();
 }
@@ -1850,8 +2091,9 @@ function viewColour(view) {
       (stale ? `${stale} adjusted since ${stale === 1 ? 'it was' : 'they were'} written.` : '');
   const mine = (action) => busy() && S.job.root === S.root && S.job.action === action;
   const undoable = S.photoMeta.autoUndoable;
+  const lookUndo = S.photoMeta.lookUndo;
   const autoAll = async () => {
-    const byHand = S.photos.filter((p) => p.adj && !p.auto).length;
+    const byHand = S.photos.filter((p) => p.adj && !p.auto && !p.look_only).length;
     if (await ask({
       title: `Auto adjust ${plural(S.photos.length - byHand, 'photo')}?`,
       body: h('div', {},
@@ -1871,6 +2113,12 @@ function viewColour(view) {
       onclick: () => { S.asShot = !S.asShot; render(); } }, S.asShot ? 'Show adjusted' : 'Show as shot'),
     undoable ? h('button', { class: 'btn', disabled: busy(), title: 'Photos you have changed since keep what you set',
       onclick: () => startJob('auto_undo') }, mine('auto_undo') ? 'Undoing…' : `Undo auto adjust (${undoable})`) : null,
+    lookUndo ? h('button', { class: 'btn', disabled: busy(),
+      title: `Put back the ${plural(lookUndo.n, 'photo')} that still ${lookUndo.n === 1 ? 'has' : 'have'} ${lookUndo.label}, as ${lookUndo.n === 1 ? 'it was' : 'they were'} before. Photos you have changed since keep what you set.` +
+        (lookUndo.more ? ` After it, ${plural(lookUndo.more, 'earlier look')} or ${lookUndo.more === 1 ? 'copy' : 'copies'} can be undone the same way.` : ''),
+      onclick: undoLook }, `Undo look (${lookUndo.n})`) : null,
+    h('button', { class: 'btn', disabled: !S.photos.length || busy(),
+      title: 'Give a saved look to every kept photo, or to some of them', onclick: () => chooseLook() }, 'Apply a look…'),
     h('button', { class: 'btn', disabled: !S.photos.length || busy(), onclick: autoAll },
       mine('auto') ? 'Adjusting…' : 'Auto adjust all'),
     h('button', { class: 'btn primary', disabled: !S.photos.length || busy(), onclick: () => startJob('fix') },
@@ -1898,7 +2146,7 @@ function viewColour(view) {
       }
       grid.insertBefore(h('div', { class: 'shot', title: p.rel_path, onclick: () => { S.editing = i; render(); } },
         h('img', { loading: 'lazy', alt: '', src: S.asShot ? imgUrl('thumb', p.file_id) : imgUrl('fixed', p.file_id, { edge: 360, a: adjKey(p.adj) }) }),
-        S.asShot ? h('span', { class: 'tag' }, 'as shot') : p.adj ? h('span', { class: 'tag hand' }, p.auto ? 'auto' : 'adjusted') : null,
+        S.asShot ? h('span', { class: 'tag' }, 'as shot') : p.adj ? h('span', { class: 'tag hand' }, adjTag(p)) : null,
         h('div', { class: 'name' }, p.rel_path.split('/').pop())), sentinel);
     }
     next += 120;
@@ -1925,7 +2173,6 @@ function viewEditor(view) {
   const index = S.editing, p = S.photos[index];
   const { defaults, ranges } = S.photoMeta;
   const adj = { ...defaults, ...(p.adj || {}) };
-  const sceneMates = S.photos.filter((x) => x.scene === p.scene);
 
   const img = h('img', { alt: '' });
   const badge = h('div', { class: 'badge', hidden: true }, 'Original');
@@ -2126,8 +2373,32 @@ function viewEditor(view) {
       }
       changed();
     },
+    setMany: (values) => {
+      SLIDERS.forEach(([k], i) => { if (k in values) rows[i]._set(values[k]); });
+      changed();
+    },
     source: setSource,
   });
+  // Looks: give this photo a saved look, save its settings as one, or copy them to other photos.
+  const flush = () => { clearTimeout(saveTimer); return save([p.file_id]); };
+  const lookPick = h('select', {
+    disabled: busy(), title: 'Set this photo to a saved look. Only what the look carries changes.',
+    onchange: (e) => {
+      const look = (S.looks || []).find((l) => l.id === e.target.value);
+      if (look) flush().then(() => sendLook({ look: look.id, file_ids: [p.file_id] }, `"${look.name}"`));
+    },
+  }, h('option', { value: '' }, (S.looks || []).length ? 'Apply a look to this photo…' : 'No looks saved yet'),
+    (S.looks || []).map((l) => h('option', { value: l.id, title: lookWords(l.values) }, l.name)));
+  if (!S.looks) loadLooks().then(() => { if (S.editing === index && lookPick.isConnected) render(); }).catch(() => {});
+  const lookBox = h('div', { class: 'why-fold' },
+    h('div', { class: 'why-head' }, 'Looks and sync'),
+    h('div', { class: 'editor-row' }, lookPick),
+    h('div', { class: 'editor-row look-buttons' },
+      h('button', { class: 'btn', title: 'Keep these settings under a name, to give to other photos in any folder',
+        onclick: () => flush().then(() => saveLook(p, adj, defaults)) }, 'Save as look…'),
+      S.photos.length > 1 ? h('button', { class: 'btn', disabled: busy(),
+        title: 'Copy settings of this photo to its scene, to ticked photos or to every kept photo',
+        onclick: () => flush().then(() => syncFrom(p, adj, defaults)) }, 'Copy to other photos…') : null));
   const wb = p.wb_mode ? `Camera white balance: ${p.wb_mode}` : 'Camera white balance not recorded';
   view.replaceChildren(h('div', { class: 'editor' },
     stage,
@@ -2146,27 +2417,9 @@ function viewEditor(view) {
         split,
         compare,
         h('button', { class: 'btn', onclick: () => { rows.forEach((r) => r._reset()); adj.turn = 0; turnSync(); changed(); } }, 'Reset')),
+      lookBox,
       h('div', { class: 'why-fold' }, h('div', { class: 'why-head' }, 'Why it looks like this'), why),
       tiff ? h('div', { class: 'editor-row' }, tiff) : null,
-      sceneMates.length > 1 ? h('button', {
-        class: 'btn', title: 'Photos taken within 90 seconds of each other are one scene',
-        onclick: () => {
-          // Colour and tone go to the whole scene; each photo keeps its own leveling and turning.
-          clearTimeout(saveTimer);
-          const others = sceneMates.filter((x) => x.file_id !== p.file_id);
-          save([p.file_id])
-            .then(() => api('/api/adjust', { root: S.root, file_ids: others.map((x) => x.file_id), adj, keep_angle: true }))
-            .then(() => {
-              for (const x of others) {
-                const mine = { ...adj, angle: (x.adj && x.adj.angle) || 0, turn: (x.adj && x.adj.turn) || 0 };
-                const same = Object.keys(defaults).every((k) => Math.abs(mine[k] - defaults[k]) < 1e-6);
-                x.adj = same ? null : mine; x.fixed_stale = !!x.fixed;
-              }
-              toast(`Applied to ${sceneMates.length} photos of this scene. Each keeps its own leveling and rotation.`);
-            })
-            .catch((e) => toast(e.message));
-        },
-      }, `Apply to all ${sceneMates.length} photos of this scene`) : null,
       h('div', { class: 'muted small-text' },
         'Changes are saved as you go and only affect the copy written to _fixed. The original file is never changed. ' +
         'Press "Write corrected copies" on the previous page when you are done.'),

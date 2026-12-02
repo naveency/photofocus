@@ -18,6 +18,10 @@ Read PLAN.md before starting anything, and add to it when you finish something.
   lives in that folder's `.photofocus/` (the index is `.photofocus/index.db`).
   The app keeps no list of folders or cache elsewhere. Choices made in the app
   for a folder go in the index (`options` table), not in a per-user store.
+  (Upload destinations belong to the app instead, as they are not about any
+  folder; what was uploaded from a folder is recorded in that folder. Looks
+  are kept in the folder and go to another by export and import: the owner
+  decided that on 2026-12-02.)
 - **Originals are never modified or deleted.** Files are only moved within the
   folder (`_dupes`, `_rejected`), undoably; corrected copies go to `_fixed`.
 - **Test photos are private and never committed.** The owner's real photos
@@ -70,7 +74,8 @@ anything on the RawTherapee route.
   `faces.py`), `cull`, `scenes`. `parallel.py` runs per-file work on every
   core. `fix.py` writes the corrected copies and decides how each RAW becomes
   a picture; `rawengine.py` drives RawTherapee; `adjust.py` holds the hand
-  adjustments (8-bit and 16-bit); `auto.py` is auto adjust; `level.py`
+  adjustments (8-bit and 16-bit); `auto.py` is auto adjust; `looks.py` is
+  looks and sync (named sets of adjustments given to many photos); `level.py`
   leveling; `upload.py` and friends the Upload tab. `explain.py` turns the
   reasons each stage records (table `reasons`) into the sentences of the Why
   panel, the summaries, the hover text and `WHY.txt`: wording goes there.
@@ -117,7 +122,7 @@ installer (about 10 minutes, 324 MB) and publishes the GitHub release that
 installed copies update from. The feature commit comes first, written for the
 owner in plain words (see `git log`); the version commit is made by the script.
 
-## State at hand-off (2026-11-30, version 0.4.11)
+## State at hand-off (2026-12-02, version 0.4.19)
 
 Done in the last sessions, all recorded in PLAN.md with figures:
 
@@ -156,7 +161,9 @@ Open work, in PLAN.md's order (photo quality first):
    held (2026-12-01, "backlit" in `auto.py`; found on a light-skinned family
    at the riverside). Open: people small in a scene stay dim; the figures
    were set on these six shoots only.
-2. Looks and sync (item 4).
+2. Looks and sync (item 4): done 2026-12-02, released in 0.4.19 (see
+   PLAN.md). Looks are kept in the folder, exported and imported as a file;
+   "Undo look" goes back 20. The two file dialogs were not clicked by hand.
 3. Straighten and crop leftovers (item 5): whole-folder leveling, rotating
    several photos from the grid, flipping, cropping by hand.
 4. Face-aware corrections (item 6).

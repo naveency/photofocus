@@ -620,10 +620,11 @@ def source_sentence(code: str, f: dict) -> tuple[str, bool]:
 # --- one photo -------------------------------------------------------------------
 
 _HELP = {"cross": "picks", "exact": "picks", "near": "picks", "scene": "scenes", "flag": "flags",
-         "source": "raw", "wb": "colour", "exposure": "tone", "contrast": "tone", "highlights": "tone",
+         "source": "raw", "wb": "colour", "look": "looks", "exposure": "tone", "contrast": "tone", "highlights": "tone",
          "shadows": "tone", "angle": "level"}
 _TOPIC_LABEL = {"cross": "Kept or set aside", "exact": "Kept or set aside", "near": "Kept or set aside",
                 "scene": "Same scene", "flag": "Second look", "source": "From the RAW", "wb": "Colour",
+                "look": "Look",
                 "exposure": "Exposure", "contrast": "Contrast", "highlights": "Highlights",
                 "shadows": "Shadows", "angle": "Level"}
 _ADJ_LABEL = {"amount": "White balance correction", "temp": "Warmth", "tint": "Tint", "exposure": "Exposure",
@@ -641,6 +642,20 @@ def _adj_text(key: str, v: float) -> str:
     if key == "turn":
         return ["", "a quarter turn right", "upside down", "a quarter turn left"][int(v) % 4]
     return slider(v)
+
+
+def look_words(values: dict) -> str:
+    """'Warmth +20, Contrast +10 and Saturation -15' for a look's settings."""
+    parts = [f"{_ADJ_LABEL.get(k, k)} {_adj_text(k, v)}" for k, v in values.items()]
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def look_sentence(code: str, f: dict, held: dict) -> str:
+    """What a look, or a sync from another photo, set on this one and it still has."""
+    words = look_words(held)
+    if code == "sync":
+        return f"Copied from {f.get('source') or 'another photo'}: {words}."
+    return f"The look \"{f.get('name') or 'unnamed'}\" set {words}."
 
 
 def _roles(conn, file_id: int) -> list[dict]:
@@ -717,6 +732,11 @@ def for_file(conn, root: Path | None, file_id: int, live: bool = True) -> dict:
     adj = adjust.load(conn).get(file_id)
     current = adjust.normalise(adj) if adj else dict(adjust.DEFAULT)
     told_wb: set = set()
+    # What a look (or a sync from another photo) set and the photo still has.
+    from photofocus import looks
+    look_code, look_facts = reasons.get("look", ("", {}))
+    by_look = {k: v for k, v in looks.held_of(look_facts, current).items()
+               if abs(v - adjust.DEFAULT[k]) >= 1e-6}
     if live and root is not None:
         try:
             for topic, code, facts in copy_reasons(conn, root, file_id, current):
@@ -728,7 +748,7 @@ def for_file(conn, root: Path | None, file_id: int, live: bool = True) -> dict:
                 else:
                     text, did = wb_sentence(code, facts)
                     act = [{"do": "set", "key": "amount", "to": 0.0}] if code == "corrected" else None
-                    if abs(current.get("amount", 1.0) - 1.0) > 1e-6 and code == "corrected":
+                    if abs(current.get("amount", 1.0) - 1.0) > 1e-6 and code == "corrected" and "amount" not in by_look:
                         text += f" You set the correction to {round(current['amount'] * 100)} %."
                         act = [{"do": "set", "key": "amount", "to": 1.0}]
                     told_wb.add("amount")
@@ -737,9 +757,16 @@ def for_file(conn, root: Path | None, file_id: int, live: bool = True) -> dict:
             pass
 
     # Tone: auto adjust's reasons, where the slider still holds what it set.
-    explained = set(told_wb)
+    explained = set(told_wb) - set(by_look)
+    for code, facts, mine in looks.layers(look_code, look_facts, current):   # the newest look first
+        mine = {k: v for k, v in mine.items() if k in by_look and k not in explained}
+        if mine:
+            before = facts.get("before") or {}
+            add("look", look_sentence(code, facts, mine), True,
+                [{"do": "set_many", "to": {k: before.get(k, adjust.DEFAULT[k]) for k in mine}}])
+            explained |= set(mine)
     for topic in TONE:
-        if topic not in reasons:
+        if topic not in reasons or topic in by_look:
             continue
         code, facts = reasons[topic]
         if abs(current.get(topic, 0.0) - facts.get("value", 0.0)) > 1e-4:

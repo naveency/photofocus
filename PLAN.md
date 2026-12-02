@@ -320,8 +320,109 @@ its per-photo hand work. Items 1-6 are that plan, in order (noted 2026-11-28).
       after a script's scan and auto adjust ended on an error in the script;
       three runs since were sound and it did not happen again (the second
       such case, see above; cause not found).
-- [ ] **4. Looks and sync.** Save a set of adjustments as a named look; apply it
+- [x] **4. Looks and sync.** Save a set of adjustments as a named look; apply it
       to a scene, a selection or the whole folder.
+      Done 2026-12-02 (asked by the user: "do item 4"; `looks.py`; released
+      in 0.4.19). *Looks are kept in the folder they were made in* (option
+      `looks` of its index), decided by the owner the same day ("keep the
+      looks in the folder and give the option to export them"); the first
+      build kept them with the app, as upload destinations are. To use them
+      on another shoot: "Export looks" in the "Apply a look" dialog writes
+      them to a file (a save dialog, in Documents to begin with), "Import
+      looks" in the other folder reads it (also offered when the folder has
+      none); an imported look of a name the folder has replaces that one.
+      What a look did to the photos is ordinary adjustments in the index,
+      with the reason and the undo.
+      *A look carries only the settings ticked when it was saved*, and
+      applying it sets those and leaves each photo's other settings alone:
+      a look of warmth and saturation goes over the exposure, shadows and
+      leveling auto adjust gave each photo. Leveling and rotation are never
+      part of one. Sync is the same without a name: ticked settings of one
+      photo copied to others. Ticked to begin with in both dialogs: what is
+      set on the photo other than by auto adjust (`looks.by_hand`).
+      In the app: the editor has "Looks and sync" under the sliders (a list
+      to give the photo a look, "Save as look", "Copy to other photos" with
+      its scene, the photos ticked on All photos, the photos the Edit tab is
+      narrowed to, or every other kept photo as the target; this replaces
+      "Apply to all N photos of this scene", which copied every setting);
+      the Edit grid has "Apply a look" (every kept photo, ticked, or shown
+      only; a look can be removed there) and "Undo look (N)"; All photos has
+      "Apply a look" for the ticked photos. The grid's tag names the look
+      ("Warm evening", "auto + Warm evening", "synced"). The Why panel says
+      'The look "Warm evening" set Warmth +20 and Saturation +10' or 'Copied
+      from 7C2A1346: ...' with an Undo that puts those sliders back; a second
+      look over a first keeps the first's line for what it still holds. The
+      help page has a section.
+      *With auto adjust* (`auto.run`): a photo with nothing on it but a look
+      is not the user's own work, so "Auto adjust all" adjusts it too, and
+      what the look set stays (a look's contrast is not overwritten, and
+      nothing is said of that value as auto adjust's). Each of the two undos
+      works without the other, in either order (`looks.carry`: when one
+      changes a photo the other holds an undo for, that record follows).
+      "Undo look" puts back the last look or sync, and pressed again the one
+      before, up to 20 back (asked by the owner: "any number of looks should
+      be undone if required... select a reasonable limit"; `looks.LEVELS`,
+      and 20,000 photo records in all, `looks.RECORDS`, so a folder of
+      thousands keeps fewer levels: about 450 bytes a record, read with
+      every list of photos). A photo changed since keeps what it has; the
+      button's hover text and the message after each undo name what comes
+      next. Auto adjust's changes follow down the whole list
+      (`looks.carry_all`). Also changed: a photo auto adjust leaves exactly as
+      it was (only turned, or only a look) is no longer counted as adjusted
+      by it.
+      Through the app on the 16, from no index, three times
+      (`dev/looks_steps.py`, 104 steps, by the buttons and dialogs): scan,
+      automatic RAW source, "Apply a look" with none saved (says how to make
+      one), Auto adjust all (10 of 16), warmth +20 and saturation +10 on an
+      auto-adjusted photo of a scene of three, Save as look (only those two
+      ticked, exposure and the rest not), Copy to its scene (2 photos), the
+      look to every kept photo (13 changed, 3 had it; exposure, shadows and
+      angle of all 16 unchanged), the Why line and its Undo (sliders back to
+      0), Undo auto adjust under the look (8 put back, 2 changed by hand
+      left; the look still on 14 and still undoable for 12), Auto adjust all
+      over the look (dialog "14 photos", 8 adjusted, same exposures as the
+      first time), Undo look (12 put back, auto adjust's values and its undo
+      of 8 intact), the look again, Write corrected copies (16 written in
+      33 s, 4 by RawTherapee, nothing left), a second look (contrast +20,
+      saturation -100) on 3 photos ticked on All photos (ticks cleared
+      after), 4 copies shown as out of date, the second look from the
+      editor's list on a photo that had the first (two Why lines), copies
+      again (5 redone, 11 already done, nothing left to write), a look
+      removed (photos keep it). Screenshots looked at: both dialogs, the
+      grid's tags, the editor's box and Why lines. By script on the same
+      index: auto adjust run again keeps the second look's contrast on its 4
+      photos; a look to all 16 and its undo take 5 and 7 ms and leave every
+      adjustment as before; SQLite's integrity check passes.
+      Again through the app on the 16 from no index after the move to the
+      folder (144 steps), all of the above with the same figures, then:
+      "Undo look" pressed until the button went, four times (the look from
+      the editor's list, 1 photo; the second look, 3; the first look, 12
+      with 1 changed since left alone; the copied settings, 2), leaving only
+      the two photos set by hand and auto adjust's 8 with its undo; the
+      looks exported (2 written), both removed (photos keep their
+      settings), the box for a folder with none (it offers the import), the
+      file imported (2 back), imported again (2 replaced, still 2). The
+      app's own data folder had no file of looks. By script: 25 looks one
+      over the other on 16 photos keep 20 levels (145 KB in the index), 20
+      undos take 0.2 s and stop at what the fifth look set; a file that is
+      not JSON, not a file of looks, or empty is refused in words.
+      Found and fixed on the way: the Auto adjust dialog counted photos with
+      a look as "adjusted yourself"; a second look made the Why panel credit
+      the first look's settings to "you".
+      Not tried: a folder of hundreds or thousands (the dialogs and one
+      request for all of them); a look carrying exposure or highlights
+      against auto adjust in the app (contrast only, by script); ticked
+      photos that include set-aside files and videos (the engine leaves them
+      out; not clicked); replacing a look by saving one of the same name
+      (the dialog warns; not clicked); a real mouse and keyboard (clicks
+      and typing were sent to the page). Not done: renaming a look or
+      changing what it carries (save again under the same name); looks that
+      come with the app (a black and white, say); choosing which looks to
+      export (all of the folder's go). Not tried for export and import: the
+      two file dialogs themselves (the path was given to the functions
+      behind the buttons), a file from a second real folder (the same
+      folder's file was read back), a folder of thousands at the limit of
+      records.
 - [ ] **5. Auto straighten and crop.** Detect the horizon and level it. *Covers
       the earlier "straighten" item.*
       Rotate (2026-11-29, asked by the user, with the Colour tab renamed

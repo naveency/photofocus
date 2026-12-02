@@ -541,13 +541,15 @@ def api_role(q, body):
 
 def api_photos(q, body):
     """Every photo being kept, in scene order: what `fix` will write."""
-    from photofocus import adjust, auto, fix
+    from photofocus import adjust, auto, fix, looks
 
     root = _root(q.get("root"))
     conn = _connect(root)
     try:
         adjs = adjust.load(conn)
         by_auto = auto.applied(conn)
+        by_look = looks.labels(conn, adjs)
+        look_only = looks.only(conn, adjs)
         own = fix.own_sources(conn)
         fixed = {r["file_id"]: r for r in conn.execute(
             "SELECT file_id, out_path, note, adj FROM fixes")}
@@ -565,13 +567,15 @@ def api_photos(q, body):
                     "capture_time": it["capture_time"], "camera": it["camera"],
                     "wb_mode": it["wb_mode"], "scene": n, "adj": adj,
                     "auto": it["id"] in by_auto,   # still exactly what auto adjust set
+                    "look": by_look.get(it["id"]),   # the look it has, by name, or "synced"
+                    "look_only": it["id"] in look_only,   # nothing on it but a look: auto adjust still adjusts it
                     "source": own.get(it["id"]),   # a RAW source of its own, or null for the folder's
                     "fixed": row["out_path"] if row is not None else None,
                     "fixed_note": row["note"] if row is not None else None,
                     "fixed_stale": stale,
                 })
         return {"photos": out, "defaults": adjust.DEFAULT, "ranges": adjust.RANGES,
-                "auto_undoable": len(by_auto)}
+                "auto_undoable": len(by_auto), "look_undo": looks.undo_view(conn)}
     finally:
         conn.close()
 
@@ -632,6 +636,108 @@ def api_adjust(q, body):
     conn = _connect(root)
     try:
         return {"adj": adjust.save(conn, ids, body.get("adj"), keep_angle=bool(body.get("keep_angle")))}
+    finally:
+        conn.close()
+
+
+def api_looks(q, body):
+    """The folder's looks. With a photo: which of that photo's settings the
+    user set themselves (what saving a look starts with)."""
+    from photofocus import looks
+
+    conn = _connect(_root(q.get("root")))
+    try:
+        out = {"looks": looks.listing(conn), "keys": list(looks.KEYS)}
+        if q.get("id"):
+            out["mine"] = looks.by_hand(conn, int(q.get("id")))
+        return out
+    finally:
+        conn.close()
+
+
+def _with_looks(body, work):
+    """Run `work(conn)` on the folder's list of looks; answer with the list."""
+    from photofocus import looks
+
+    conn = _connect(_root(body.get("root")))
+    try:
+        return (work(conn) or {}) | {"looks": looks.listing(conn)}
+    except ValueError as e:
+        raise ApiError(400, str(e)) from e
+    finally:
+        conn.close()
+
+
+def api_look_save(q, body):
+    from photofocus import looks
+    return _with_looks(body, lambda conn: {"look": looks.save(conn, body.get("name"), body.get("values"))})
+
+
+def api_look_remove(q, body):
+    from photofocus import looks
+    return _with_looks(body, lambda conn: looks.remove(conn, str(body.get("id") or "")))
+
+
+def api_look_export(q, body):
+    """Write the folder's looks to the file at `path`, for another folder to import."""
+    from photofocus import looks
+    return _with_looks(body, lambda conn: looks.export(conn, str(body.get("path") or "")))
+
+
+def api_look_import(q, body):
+    """Add the looks of the exported file at `path` to this folder's."""
+    from photofocus import looks
+    return _with_looks(body, lambda conn: looks.bring_in(conn, str(body.get("path") or "")))
+
+
+def _idle():
+    from photofocus import jobs
+    if jobs.running() is not None:
+        raise ApiError(409, "busy: wait for the current job to finish")
+
+
+def api_look_apply(q, body):
+    """Give a look (`look`: its id), or some settings of one photo (`source`:
+    its file id, `keys`: which settings), to the photos in `file_ids`, or to
+    every kept photo when `all` is set."""
+    from photofocus import adjust, explain, fix, looks
+
+    root = _root(body.get("root"))
+    _idle()
+    conn = _connect(root)
+    try:
+        ids = ([it["id"] for it in fix._candidates(conn)] if body.get("all")
+               else [int(i) for i in body.get("file_ids") or []])
+        if body.get("look"):
+            look = looks.get(conn, str(body.get("look")))
+            if look is None:
+                raise ApiError(404, "that look is no longer there")
+            done = looks.apply(conn, ids, look["values"], f'the look "{look["name"]}"', "look", name=look["name"])
+        else:
+            source = int(body.get("source") or 0)
+            row = conn.execute("SELECT rel_path FROM files WHERE id=?", (source,)).fetchone()
+            if row is None:
+                raise ApiError(404, "no such photo")
+            mine = adjust.normalise(adjust.load(conn).get(source))
+            values = {k: mine[k] for k in body.get("keys") or [] if k in looks.KEYS}
+            name = explain.name(row["rel_path"])
+            done = looks.apply(conn, [i for i in ids if i != source], values, f"the settings copied from {name}",
+                               "sync", source=name)
+        return done | {"look_undo": looks.undo_view(conn)}
+    except ValueError as e:
+        raise ApiError(400, str(e)) from e
+    finally:
+        conn.close()
+
+
+def api_look_undo(q, body):
+    from photofocus import looks
+
+    root = _root(body.get("root"))
+    _idle()
+    conn = _connect(root)
+    try:
+        return looks.undo(conn) | {"look_undo": looks.undo_view(conn)}
     finally:
         conn.close()
 
@@ -749,10 +855,13 @@ def api_job_cancel(q, body):
     return job.view()
 
 
-GET = {"/api/why": api_why, "/api/explain": api_explain, "/api/raw": api_raw, "/api/level": api_level, "/api/auto": api_auto, "/api/destinations": api_destinations, "/api/aside": api_aside, "/api/info": api_info, "/api/all": api_all, "/api/import/plan": api_import_plan, "/api/status": api_status, "/api/library": api_library, "/api/summary": api_summary,
+GET = {"/api/looks": api_looks, "/api/why": api_why, "/api/explain": api_explain, "/api/raw": api_raw, "/api/level": api_level, "/api/auto": api_auto, "/api/destinations": api_destinations, "/api/aside": api_aside, "/api/info": api_info, "/api/all": api_all, "/api/import/plan": api_import_plan, "/api/status": api_status, "/api/library": api_library, "/api/summary": api_summary,
        "/api/groups": api_groups, "/api/photos": api_photos, "/api/job": api_job,
        "/api/organise/plan": api_organise_plan, "/api/across": api_across}
-POST = {"/api/source": api_source, "/api/destinations/save": api_destination_save, "/api/destinations/remove": api_destination_remove,
+POST = {"/api/looks/save": api_look_save, "/api/looks/remove": api_look_remove,
+        "/api/looks/export": api_look_export, "/api/looks/import": api_look_import,
+        "/api/looks/apply": api_look_apply, "/api/looks/undo": api_look_undo,
+        "/api/source": api_source, "/api/destinations/save": api_destination_save, "/api/destinations/remove": api_destination_remove,
         "/api/destinations/test": api_destination_test, "/api/destinations/connect": api_destination_connect,
         "/api/library/add": api_library_add, "/api/library/remove": api_library_remove,
         "/api/role": api_role, "/api/adjust": api_adjust, "/api/job": api_job_start,

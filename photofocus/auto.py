@@ -290,14 +290,19 @@ def _bursts(scene: list[dict], found: dict[int, dict]) -> list[list[int]]:
     return out
 
 
-def _record(conn, file_id: int, why: dict, own: dict, applied: dict, before: dict, scene_n: int) -> None:
+def _record(conn, file_id: int, why: dict, own: dict, applied: dict, before: dict, scene_n: int,
+            skip=()) -> None:
     """Keep why auto adjust set each of a photo's tone values (explain.py):
     the figures it went by, its own value, the value it got (the scene's
-    middle one, when it is one of several), and what it was before."""
+    middle one, when it is one of several), and what it was before. A value
+    in `skip` is a look's, not auto adjust's, and nothing is said of it."""
     from photofocus import explain
 
     before = adjust.normalise(before)
+    explain.forget(conn, [t for t in explain.TONE if t in skip], [file_id])
     for topic in explain.TONE:
+        if topic in skip:
+            continue
         code, facts = why.get(topic, ("normal", {}))
         mine, got = own.get(topic, 0.0), applied.get(topic, 0.0)
         explain.record(conn, file_id, topic, code, **facts, own=mine, value=got, before=before[topic],
@@ -348,8 +353,15 @@ def run(conn, root: Path, progress=None) -> dict:
     evened out across each scene (the middle value of its photos), so that
     shots taken together do not come out one brighter than the next. Shadows
     are each photo's own, for its faces.
-    Leveling is each photo's own."""
+    Leveling is each photo's own.
+
+    A photo that has only a look on it (looks.py) is not the user's own work
+    on that photo: it is adjusted too, and what the look set stays."""
+    from photofocus import looks
+
     held, now = _load(conn), adjust.load(conn)
+    look_only, look_set = looks.only(conn, now), looks.holding(conn, now)
+    look_undo = looks.undoable(conn)
     scenes = fix._scenes(fix._candidates(conn))
     todo = sum(len(s) for s in scenes)
     stats = {"photos": todo, "changed": 0, "unchanged": 0, "by_hand": 0, "failed": 0, "levelled": 0}
@@ -366,7 +378,7 @@ def run(conn, root: Path, progress=None) -> dict:
             # Turning a photo the right way up is not an adjustment of its tone:
             # such a photo is still auto adjusted, and stays turned.
             only_turned = mine is not None and adjust.is_default(mine | {"turn": 0.0})
-            if mine is not None and not ours and not only_turned:
+            if mine is not None and not ours and not only_turned and fid not in look_only:
                 stats["by_hand"] += 1          # the user's own work is left alone
                 n += 1
             else:
@@ -503,30 +515,35 @@ def run(conn, root: Path, progress=None) -> dict:
         for fid, f in found.items():
             new = adjust.normalise(adjust.normalise(f["before"]) | {
                 "exposure": f["ev"], "contrast": contrast,
-                "highlights": round(f["hl"] * 20) / 20, "shadows": f["sh"], "angle": f["angle"]})
+                "highlights": round(f["hl"] * 20) / 20, "shadows": f["sh"], "angle": f["angle"]}
+                | look_set.get(fid, {}))
             adjust.save(conn, [fid], new)
-            _record(conn, fid, f["why"], f, new, f["before"], len(found))
-            if adjust.is_default(new):
-                held.pop(fid, None)
+            looks.carry_all(look_undo, fid, now.get(fid), new)
+            _record(conn, fid, f["why"], f, new, f["before"], len(found), skip=look_set.get(fid, ()))
+            if adjust.is_default(new) or _same(new, f["before"]):
+                held.pop(fid, None)   # nothing to undo: it is as it was (with its look, or turned)
                 stats["unchanged"] += 1
             else:
                 held[fid] = {"before": f["before"], "applied": new}
                 stats["changed"] += 1
                 stats["levelled"] += 1 if abs(new["angle"]) >= 1e-6 else 0
     db.set_option(conn, OPTION, json.dumps(held))
+    looks.keep_undo(conn, look_undo)
     return stats
 
 
 def undo(conn) -> dict:
     """Put back the adjustment each auto-adjusted photo had before. A photo the
     user has changed since keeps what they set."""
-    from photofocus import explain
+    from photofocus import explain, looks
 
     held, now = _load(conn), adjust.load(conn)
+    look_undo = looks.undoable(conn)
     stats = {"restored": 0, "kept": 0}
     for fid, rec in held.items():
         if fid in now and _same(now[fid], rec["applied"]):
             adjust.save(conn, [fid], rec["before"])
+            looks.carry_all(look_undo, fid, now[fid], rec["before"])
             stats["restored"] += 1
         elif fid in now:
             stats["kept"] += 1
@@ -535,4 +552,5 @@ def undo(conn) -> dict:
     explain.forget(conn, explain.TONE)
     conn.commit()
     db.set_option(conn, OPTION, None)
+    looks.keep_undo(conn, look_undo)
     return stats

@@ -303,6 +303,20 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .editor-row select { font: inherit; padding: .35rem .5rem; border: 1px solid var(--line); border-radius: 6px;
   background: var(--panel); color: var(--text); width: 100%; min-width: 0; }
 
+/* looks and sync: the lists in their dialogs */
+.radio-list, .tick-list { display: flex; flex-direction: column; gap: .15rem; margin: .2rem 0 .6rem; white-space: normal; }
+.radio-row { display: flex; align-items: center; gap: .55rem; padding: .3rem .45rem; border-radius: 6px; color: var(--text); cursor: pointer; }
+.radio-row:hover { background: var(--hover); }
+.radio-row input { margin: 0; flex: none; accent-color: var(--accent); }
+.radio-row .grow { min-width: 0; flex: 1; }
+.radio-main { display: block; }
+.radio-sub { display: block; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tick-list .radio-sub { flex: none; }
+.tick-list .radio-sub.set { color: var(--accent); font-weight: 600; }
+.form-head { margin: .7rem 0 .2rem; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+#modal-body .wide-input { width: 100%; font: inherit; padding: .35rem .5rem; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); }
+.look-buttons { margin-top: .5rem; display: flex; gap: .5rem; flex-wrap: wrap; }
+
 /* modal + toast */
 #modal { position: fixed; inset: 0; z-index: 50; background: #0008; display: flex; align-items: center; justify-content: center; }
 .modal-box { max-height: 94vh; overflow-y: auto; width: min(480px, 90vw); background: var(--panel); border-radius: 12px; padding: 1.25rem 1.4rem; box-shadow: 0 20px 60px #0006; }

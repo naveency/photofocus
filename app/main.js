@@ -150,6 +150,22 @@ ipcMain.handle('pick-folder', async (_e, title) => {
   return res.canceled ? null : res.filePaths[0];
 });
 
+// Where to write a file (`save`), or which file to read: for a folder's looks.
+ipcMain.handle('pick-file', async (_e, opts) => {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const common = {
+    title: typeof o.title === 'string' ? o.title : 'Choose a file',
+    filters: [{ name: typeof o.kind === 'string' ? o.kind : 'Files', extensions: ['json'] }],
+  };
+  if (o.save) {
+    const res = await dialog.showSaveDialog(win, { ...common,
+      defaultPath: typeof o.name === 'string' ? path.join(app.getPath('documents'), path.basename(o.name)) : undefined });
+    return res.canceled ? null : res.filePath;
+  }
+  const res = await dialog.showOpenDialog(win, { ...common, properties: ['openFile'] });
+  return res.canceled ? null : res.filePaths[0];
+});
+
 ipcMain.handle('open-folder', async (_e, target) => {
   if (typeof target !== 'string' || !fs.existsSync(target)) return false;
   if (fs.statSync(target).isDirectory()) return (await shell.openPath(target)) === '';
