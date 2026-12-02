@@ -543,8 +543,19 @@ def wb_sentence(code: str, f: dict) -> tuple[str, bool]:
         how = (" The camera was on automatic white balance; its choice is trusted, so this goes only part of "
                "the way.")
     else:
-        how = (f" The camera was set to {f.get('wb_mode') or 'a fixed white balance'}; the colour of the light was "
-               "judged from the picture instead.")
+        setting = f.get("wb_mode") or "a fixed white balance"
+        if f.get("by") == "measured":
+            how = (f" The camera was set to {setting}, but it also measured the light itself: that measurement "
+                   "is used in place of the setting.")
+        elif f.get("by") == "daylight":
+            how = (f" The camera was set to {setting}; the colour of the light was judged from the picture "
+                   "instead, and kept between the camera's Daylight and Shade settings, as this was taken by "
+                   "daylight.")
+        elif f.get("by") == "line":
+            how = (f" The camera was set to {setting}; the colour of the light was judged from the picture "
+                   "instead, and kept to light the camera's own settings cover, from Tungsten to Shade.")
+        else:
+            how = f" The camera was set to {setting}; the colour of the light was judged from the picture instead."
     if f.get("jpeg"):
         how += " A JPEG can only be nudged, so large corrections are held back."
     scene = (f" Evened out with the other {plural(f['scene_n'] - 1, 'photo')} of this scene, so they match."

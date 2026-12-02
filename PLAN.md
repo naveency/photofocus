@@ -398,6 +398,105 @@ its per-photo hand work. Items 1-6 are that plan, in order (noted 2026-11-28).
       dark skin beyond these shoots (the reading's range was set on them), a
       shoot with mixed light from two sides, other face detectors' misses.
 
+- [ ] **Review of items 3 and 6, 2026-12-01** (asked by the user: "check the
+      photo quality changes once and see if there are any other improvements").
+      Nothing changed in the code. Copies (hard links) of jla, krc,
+      Thanksgiving and riverside scanned and auto adjusted by script with the
+      automatic RAW source, then every kept photo (420) rendered as shot and
+      as adjusted at 1024 px, measured (brightness, pure white, faces'
+      brightness and skin colour, colour corrections), and sheets of what
+      stood out looked at. RawTherapee photos were judged on the quick
+      picture, not a conversion. Found, worst first:
+      (1) *Colour on a preset is judged by the picture alone, and the camera
+      knows better.* The EOS R stores what its own automatic white balance
+      measured in every file, also when a preset was used
+      (`WB_RGGBLevelsAuto` against `WB_RGGBLevelsAsShot`). krc's 34 photos on
+      Fluorescent: the camera's measurement asks for red +0.26, blue -0.38
+      (log gains: warmer), the app applied red -0.31, blue -0.27 (greener),
+      further from the camera's than doing nothing on all 34; this is the
+      "magenta faces made grey" left open under item 6. jla's 2 on
+      Fluorescent: asked +0.02 / -0.09, applied -0.20 / -0.16, skin hue 51 to
+      65 degrees (yellowish), worse than as shot by eye. The EOS R6 Mark III's
+      files give no such measurement with exiftool 13.64, only the preset
+      tables (Daylight, Shade, ...). For riverside's 84 on Shade in sunshine
+      the table says Shade to Daylight is red -0.15, blue +0.16; the app's
+      middle value is -0.21 / +0.18 and 34 are within 0.08, but 12 are more
+      than 0.2 out, ten of them one scene of dry grass (7C2A1690-1699: up to
+      -0.33 / +0.57, the picture's colourfulness 0.31 to 0.13, grass grey,
+      skin chroma 44 to 21). The earlier note that 7C2A1697's full correction
+      "is right" does not hold against the table. 7C2A1634 (the user asked
+      whether the brown jacket looked right corrected): applied -0.164 /
+      +0.138, the table's -0.147 / +0.163; the RAW developed plainly at the
+      Daylight figures gives the jacket chroma 14.6, the app's gains 17.0, as
+      shot 19.0: the corrected jacket is what Daylight would have given, a
+      little warmer. To do: use the camera's measurement where the file has
+      it; where it has not, hold a preset's correction to what the tables
+      allow (or to the folder's middle value for that preset and camera).
+      (2) *Darkening turns white grey.* Exposure below 0 is a plain gain
+      (`adjust._tone_curve`), so on the camera's picture white comes down
+      with everything else. jla 179A1045, a light portrait against white:
+      -0.5 stop, pure white 4.4 % of the picture to none, face 0.60 to 0.51,
+      duller than as shot. The only photo of 420 that auto adjust darkened.
+      To do: keep white where it is when darkening (the bend brightening
+      uses works both ways), or do not darken a light picture whose face is
+      under about 0.65.
+      (3) *Shadows hardly reach the faces they are set for.* 117 photos got
+      Shadows; at the full +0.5 faces move 0.03 to 0.04 (0.22 to 0.26, 0.26
+      to 0.29). After auto adjust faces are still under 0.30 in 28 riverside
+      photos, 5 at Thanksgiving, 4 in krc, most of them small in the frame
+      (under 0.07 of the long side, so no lift for faces in shade either):
+      the open "people small in a scene stay dim". Not tried: a stronger or
+      face-centred lift.
+      (4) Seen and fine: no photo's faces made brighter than 0.72 by the app,
+      skin clipped more in one photo only, frames within 5 seconds treated
+      differently in 5 pairs of riverside (4 or 5 seconds apart, outside the
+      3-second burst), Thanksgiving's and krc's Auto photos as recorded
+      before.
+- [x] **Colour on a preset goes by what the camera recorded** (finding 1
+      above; 2026-12-02, version 0.4.18). `fix._by_camera`:
+      for a photo not on automatic white balance (camera's JPEG and JPEG
+      routes; the built-in converter is as it was), the file's
+      `WB_RGGBLevelsAuto` against `...AsShot` is the correction when the
+      camera stored it (EOS R); otherwise the picture's estimate is moved to
+      the nearest point of the line through the camera's presets (Tungsten,
+      Daylight, Cloudy, Shade, relative to as shot), and from light value 9
+      up (exiftool's LightValue: riverside outdoors 9.2 to 15.3, everything
+      indoors here up to 7.2 but one) only its Daylight to Shade part. Read
+      in `_mark_sources`, a hundred files to an exiftool call, preset photos
+      only. Photos on Auto are untouched (104 checked, identical).
+      Measured on scratch copies, kept photos, before and now (log gains,
+      red / blue, middle value): krc 34 on Fluorescent -0.31 / -0.27 to
+      +0.26 / -0.38 (the camera's measurement: flash, about 6000 K; three
+      by tungsten light -0.93 / +0.25 to -0.17 / +0.04); jla 2 on
+      Fluorescent -0.20 / -0.16 to +0.02 / -0.09; riverside 84 on Shade
+      -0.21 / +0.18 (blue up to +0.57) to -0.15 / +0.16, nothing beyond the
+      Daylight setting, the dry grass of 7C2A1690-1699 green-yellow again;
+      riverside 85 on Daylight: 3 left as shot before, 76 now (before nearly
+      all were cooled by about -0.06 / +0.05; 7C2A1579 by -0.16 / +0.38).
+      Looked at as shot, before, now for the largest changes: the green cast
+      on krc and jla is gone, skin is warm, not grey. Through the app on 16
+      (7 riverside CR3 of all three settings, 4 krc and 2 jla JPEGs, 3 of
+      the usual set): open, scan, automatic RAW source, Auto adjust all,
+      Write corrected copies, the editor and its explanation on six; 16
+      written, none failed, screenshots looked at.
+      *The scale is an approximation.* The camera's figures are for the
+      sensor and are applied to the finished picture unchanged. The colour
+      matrix (from rawpy's `rgb_xyz_matrix`) says a grey needs more there:
+      Shade to Daylight -0.17 / +0.31 against the figures' -0.15 / +0.16. On
+      places neutral in a plain development, the camera's JPEG needed about
+      the sensor figures in its lighter half (three photos of four; the
+      method is noisy, its check at no change was off by up to 0.3 on a
+      photo with little grey in it). The smaller figure was chosen: it
+      under-corrects dark tones rather than over-correcting light ones.
+      Not done, not tried: no refinement on top of the camera's measurement
+      (Auto photos get 60 % of the picture's estimate with the skin hold;
+      these get the measurement alone); cameras other than these two (a
+      file without Canon's figures is judged from the picture as before);
+      copies already written keep their old colour until written again
+      (`pending` does not count them); a preset photo by daylight under
+      light value 9 (dusk, deep shade) gets the whole line; late warm sun on
+      Daylight is left as shot, on Shade it is taken to Daylight at most.
+
 Improvements to tackle one by one (agreed 2026-11-28), in this order:
 
 - [x] **A. Commit and push.** Done 2026-11-28.

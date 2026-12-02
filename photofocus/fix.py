@@ -13,8 +13,9 @@ How the white balance is chosen
     on them) and "shades of grey" (a robust average of the scene).
   * If the camera was on auto white balance its choice is treated as roughly
     right and only partly corrected (`strength`, default 0.6). If it was on a
-    preset or a manual temperature, the setting is ignored and the estimate is
-    applied in full.
+    preset or a manual temperature, the setting is ignored: what the camera's
+    automatic white balance measured is used where the file has it, else the
+    estimate, kept to the light the camera's presets cover (`_by_camera`).
   * Photos taken close together in time are one scene and share most of their
     correction, so a burst doesn't come out a different colour in each frame.
 
@@ -272,7 +273,8 @@ def wb_reason(it: dict, adj: dict | None = None) -> tuple[str, dict]:
     if max(abs(r), abs(b)) < _NEGLIGIBLE:
         return "neutral", held
     return "corrected", {"r": r, "b": b, "auto_wb": is_auto_wb(it.get("wb_mode")), "wb_mode": it.get("wb_mode"),
-                         "jpeg": it["kind"] != "raw", "scene_n": it.get("scene_n", 1), **held}
+                         "jpeg": it["kind"] != "raw", "scene_n": it.get("scene_n", 1),
+                         "by": camera_guide(it), **held}
 
 
 def engine_bound(conn, file_ids) -> list[int]:
@@ -433,7 +435,134 @@ def _mark_sources(root: Path, items: list[dict], source: str | None = None,
         it["develop"] = it["embedded"] is None
         if it["develop"]:
             it["mode"] = "develop"   # no camera's JPEG to use, or to compare with
+    _mark_camera_wb(root, items)
     return items
+
+
+# --- what the camera knew about the light --------------------------------------
+#
+# A photo taken on a white balance preset (or a set temperature) may have the
+# wrong colour, and the picture alone is a poor judge of by how much: a scene
+# full of one colour (dry grass, a wall, stage light) reads as coloured light.
+# The camera recorded more than its setting. Some (the EOS R) store what their
+# automatic white balance measured in every file, whatever the setting was: that
+# measurement is then used in place of the setting. Others (the EOS R6 Mark III)
+# store only the figures of each of their presets. Real light lies on the line
+# those run along, from tungsten to shade, so the picture's estimate is moved to
+# the nearest point of that line, and in bright light (outdoors, by day) to the
+# part of it between daylight and shade.
+#
+# The figures are the camera's, for its sensor; they are applied to its finished
+# picture as they are. Measured on places that are neutral, the camera's JPEG
+# needs about that in its lighter half and more in the darker (the colour
+# matrix would say up to twice as much in blue): the smaller figure is used.
+_CAM_LINE = ("Tungsten", "Daylight", "Cloudy", "Shade")   # the presets, warmest light first
+_CAM_TAGS = ("WB_RGGBLevelsAsShot", "WB_RGGBLevelsAuto", "LightValue",
+             *(f"WB_RGGBLevels{n}" for n in _CAM_LINE))
+_DAYLIGHT_LV = 9.0   # light value (aperture, shutter, ISO) from which a photo was taken by daylight
+_CAM_WB: dict = {}   # (path, mtime) -> what the camera recorded, or None
+
+
+def _levels(v) -> tuple[float, float] | None:
+    """(red, blue) relative to green from the camera's "R G G B" figures."""
+    try:
+        p = [float(x) for x in str(v).split()]
+    except ValueError:
+        return None
+    if len(p) != 4 or min(p) <= 0:
+        return None
+    g = (p[1] + p[2]) / 2
+    return (p[0] / g, p[3] / g)
+
+
+def _camera_wb(rec: dict) -> dict | None:
+    """From one exiftool record: {"auto": the change from the white balance as
+    shot to the camera's own measurement, as (log red, log blue), or None when
+    it stored none; "line": the same for each preset it stored; "lv": the light
+    value}. None when the file does not say what it was shot with."""
+    shot = _levels(rec.get("WB_RGGBLevelsAsShot"))
+    if shot is None:
+        return None
+
+    def change(name):
+        to = _levels(rec.get(f"WB_RGGBLevels{name}"))
+        return None if to is None else (math.log(to[0] / shot[0]), math.log(to[1] / shot[1]))
+
+    line = {n: c for n in _CAM_LINE if (c := change(n)) is not None}
+    try:
+        lv = float(rec.get("LightValue"))
+    except (TypeError, ValueError):
+        lv = None
+    return {"auto": change("Auto"), "line": line, "lv": lv}
+
+
+def _mark_camera_wb(root: Path, items: list[dict]) -> None:
+    """Give every photo not taken on automatic white balance `cam_wb`, what its
+    camera recorded about the light (see above), read a hundred files at a time."""
+    keys = {}
+    for it in items:
+        if is_auto_wb(it.get("wb_mode")) or it.get("develop"):
+            continue
+        p = (root / it["rel_path"]).resolve()
+        try:
+            keys[it["id"]] = (str(p), p.stat().st_mtime_ns)
+        except OSError:
+            pass
+    todo = [k for k in set(keys.values()) if k not in _CAM_WB]
+    for i in range(0, len(todo), 100):
+        chunk = {k[0]: k for k in todo[i:i + 100]}
+        try:
+            res = runtime.exiftool(["-j", "-q", *(f"-{t}" for t in _CAM_TAGS), *chunk], text=True)
+            recs = json.loads(res.stdout) if res.stdout.strip() else []
+        except Exception:  # noqa: BLE001 - without it the picture alone is the judge, as before
+            recs = []
+        for k in chunk.values():
+            _CAM_WB[k] = None
+        for r in recs:
+            k = chunk.get(str(Path(r.get("SourceFile", "")).resolve()))
+            if k is not None:
+                _CAM_WB[k] = _camera_wb(r)
+    for it in items:
+        if it["id"] in keys:
+            it["cam_wb"] = _CAM_WB.get(keys[it["id"]])
+
+
+def camera_guide(it: dict) -> str | None:
+    """What of the camera's own figures decides a preset photo's colour:
+    "measured" (its automatic measurement), "daylight" or "line" (its presets,
+    by daylight or in any light), or None (the picture alone)."""
+    cam = it.get("cam_wb")
+    if not cam or it.get("develop") or is_auto_wb(it.get("wb_mode")):
+        return None
+    if cam["auto"] is not None:
+        return "measured"
+    bright = cam["lv"] is not None and cam["lv"] >= _DAYLIGHT_LV
+    names = [n for n in (_CAM_LINE[1:] if bright else _CAM_LINE) if n in cam["line"]]
+    return None if len(names) < 2 else "daylight" if bright else "line"
+
+
+def _by_camera(est: tuple[float, float] | None, it: dict) -> tuple[tuple[float, float] | None, str | None]:
+    """The picture's estimate for a preset photo, put right by what the camera
+    recorded: (the correction, a note), or the estimate as it was and None."""
+    guide = camera_guide(it)
+    if guide is None:
+        return est, None
+    cam = it["cam_wb"]
+    if guide == "measured":
+        return cam["auto"], "camera WB setting replaced by the camera's own measurement"
+    if est is None:
+        return est, None
+    pts = [np.array(cam["line"][n]) for n in (_CAM_LINE[1:] if guide == "daylight" else _CAM_LINE)
+           if n in cam["line"]]
+    e = np.array(est)
+    best = None
+    for a, b in zip(pts, pts[1:]):
+        d = b - a
+        t = float(np.clip(np.dot(e - a, d) / max(float(np.dot(d, d)), 1e-9), 0.0, 1.0))
+        p = a + t * d
+        if best is None or np.linalg.norm(e - p) < np.linalg.norm(e - best):
+            best = p
+    return (float(best[0]), float(best[1])), "camera WB setting corrected, within the camera's presets"
 
 
 def _sig(it: dict, adj: dict) -> str:
@@ -637,12 +766,14 @@ def _develop_raw(src: Path, dest: Path, target: tuple[float, float],
 
 # --- JPEG and other ordinary images -----------------------------------------
 
-def _estimate_image(path: Path, auto: bool, strength: float, orientation: int | None = None):
+def _estimate_image(path: Path, auto: bool, strength: float, orientation: int | None = None,
+                    it: dict | None = None):
     """Relative correction for an ordinary image as (log red gain, log blue gain),
     a note, the baseline, which for a relative correction is no change, and the
     colour of the faces' skin (skin.reading) when the camera chose its own white
     balance. `orientation` turns a RAW's preview upright, which carries none of
-    its own; an ordinary image is turned by its own tag."""
+    its own; an ordinary image is turned by its own tag. `it` is the shot, for
+    what its camera recorded about the light (`_by_camera`)."""
     from PIL import ImageOps
 
     from photofocus import skin
@@ -658,12 +789,15 @@ def _estimate_image(path: Path, auto: bool, strength: float, orientation: int | 
     if _is_monochrome(lin):
         return None, "monochrome, copied unchanged", (0.0, 0.0), None
     est = estimate_log_gains(lin)
+    how = None
+    if not auto and it is not None:
+        est, how = _by_camera(est, it)
     if est is None:
         return None, "could not estimate, copied unchanged", (0.0, 0.0), None
     k = strength if auto else 1.0
     return ((est[0] * k, est[1] * k), ("camera auto WB, refined" if auto
-                                       else "camera WB setting corrected (limited: JPEG)"), (0.0, 0.0),
-            skin.reading(upright) if auto else None)
+                                       else (how or "camera WB setting corrected") + " (limited: JPEG)"),
+            (0.0, 0.0), skin.reading(upright) if auto else None)
 
 
 def _apply_gains(rgb: Image.Image, gains: tuple[float, float]) -> Image.Image:
@@ -945,11 +1079,11 @@ def _estimate(root: Path, it: dict, strength: float):
     if it.get("develop"):
         return (*_estimate_raw(root / it["rel_path"], auto, strength), None)
     if it["kind"] != "raw":
-        return _estimate_image(root / it["rel_path"], auto, strength)
+        return _estimate_image(root / it["rel_path"], auto, strength, it=it)
     pv = _raw_preview(root, it)   # a reduced copy of the camera's JPEG
     if pv is None:
         raise RuntimeError("no preview in the RAW")
-    est, note, base, skin = _estimate_image(pv, auto, strength, it.get("orientation") or 1)
+    est, note, base, skin = _estimate_image(pv, auto, strength, it.get("orientation") or 1, it)
     return est, note.replace("copied unchanged", "camera's JPEG used as it is").replace(
         "(limited: JPEG)", "(limited: camera's JPEG)"), base, skin
 
