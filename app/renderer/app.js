@@ -1843,7 +1843,9 @@ function viewColour(view) {
   const stale = S.photos.filter((p) => p.fixed_stale).length;
   const unwritten = S.photos.filter((p) => !p.fixed).length;
   const status = !S.photos.length ? 'No kept photos.'
-    : `${plural(S.photos.length, 'kept photo')}, shown as the corrected copy will look. Click one to adjust it. ` +
+    : `${plural(S.photos.length, 'kept photo')}, ` +
+      (S.asShot ? 'shown as they came from the camera. ' : 'shown as the corrected copy will look. ') +
+      'Click one to adjust it. ' +
       (unwritten ? `${unwritten} not written to _fixed yet. ` : '') +
       (stale ? `${stale} adjusted since ${stale === 1 ? 'it was' : 'they were'} written.` : '');
   const mine = (action) => busy() && S.job.root === S.root && S.job.action === action;
@@ -1863,8 +1865,10 @@ function viewColour(view) {
   };
   const bar = h('div', { class: 'toolbar' },
     h('span', { class: 'muted grow' }, status),
-    h('button', { class: `btn${S.asShot ? ' on' : ''}`, title: 'Show the photos as they came from the camera, to compare',
-      onclick: () => { S.asShot = !S.asShot; render(); } }, S.asShot ? 'Showing as shot' : 'Show as shot'),
+    // The button says what a click does, like "Side by side" / "Single view" in the editor.
+    h('button', { class: `btn${S.asShot ? ' on' : ''}`,
+      title: S.asShot ? 'Show the photos as the corrected copies will look' : 'Show the photos as they came from the camera, to compare',
+      onclick: () => { S.asShot = !S.asShot; render(); } }, S.asShot ? 'Show adjusted' : 'Show as shot'),
     undoable ? h('button', { class: 'btn', disabled: busy(), title: 'Photos you have changed since keep what you set',
       onclick: () => startJob('auto_undo') }, mine('auto_undo') ? 'Undoing…' : `Undo auto adjust (${undoable})`) : null,
     h('button', { class: 'btn', disabled: !S.photos.length || busy(), onclick: autoAll },

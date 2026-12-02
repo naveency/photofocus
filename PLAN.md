@@ -918,6 +918,13 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
       1800, All photos at 3000; back to each: 2500, photo 41, grid 1800
       after Esc, 3000; screenshots match. Not tried: coming back after a
       job (a scan or writing copies reloads, and the editor closes, as before).
+      Edit tab, "Show as shot" (asked 2026-12-01: after clicking it the
+      button read "Showing as shot" and it was not clear how to go back):
+      the button now says what a click does, "Show adjusted" while the grid
+      shows photos as shot, as "Side by side" / "Single view" does in the
+      editor, and the line beside it says "shown as they came from the
+      camera". Clicked through in the app on three CR3 (as shot and back;
+      labels, line and "as shot" tags checked, screenshot looked at).
 - [ ] **O. Looser matching on request.** Repetitive shots that differ too much
       to be grouped (the same subject from other angles) are only caught by
       hand today. Offer a "find more similar shots" strength for the scan, and
