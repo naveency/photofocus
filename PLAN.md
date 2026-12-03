@@ -314,6 +314,8 @@ its per-photo hand work. Items 1-6 are that plan, in order (noted 2026-11-28).
       copies (sheets and the editor only); the 0.12 / 0.07 / 0.6 figures
       beyond these shoots. Not done: people small in a scene stay as dim as
       before.
+      (Done 2026-12-03 with a lift for the faces alone: see "Faces brightened
+      by themselves" under item 6.)
       Also found: the app's screenshot aid stopped at the first capture that
       failed (UnknownVizError, the screen locked); it now says so and goes
       on (`app/main.js`). Once, a scratch copy's index was "malformed" right
@@ -499,7 +501,7 @@ its per-photo hand work. Items 1-6 are that plan, in order (noted 2026-11-28).
       dark skin beyond these shoots (the reading's range was set on them), a
       shoot with mixed light from two sides, other face detectors' misses.
 
-- [ ] **Review of items 3 and 6, 2026-12-01** (asked by the user: "check the
+- [x] **Review of items 3 and 6, 2026-12-01** (asked by the user: "check the
       photo quality changes once and see if there are any other improvements").
       Nothing changed in the code. Copies (hard links) of jla, krc,
       Thanksgiving and riverside scanned and auto adjusted by script with the
@@ -553,6 +555,115 @@ its per-photo hand work. Items 1-6 are that plan, in order (noted 2026-11-28).
       differently in 5 pairs of riverside (4 or 5 seconds apart, outside the
       3-second burst), Thanksgiving's and krc's Auto photos as recorded
       before.
+      Findings 2 and 3 are dealt with below (2026-12-03), finding 1 in the
+      entry after that.
+- [x] **Faces brightened by themselves, and darkening keeps white** (findings
+      2 and 3 above; 2026-12-03, asked by the user: "work on 1"; version
+      0.4.20).
+      *A new slider, Faces* (`adjust.face_map`, 0 to +100, 1.5 stops at
+      full): the main faces of the picture are brightened and nothing else.
+      They are found each time the picture is made (YuNet alone,
+      `faces.main_boxes`, on a 1024-pixel copy whatever the picture's size,
+      0.02 s); each gets an oval a little larger than its box, fading out,
+      fitted to the picture's edges by the guided filter highlights and
+      shadows use, and the lift joins theirs in one pass (`apply_regions`),
+      at 8 and at 16 bits. Every face gets the same lift, so they keep
+      their tones against each other. No new model: a people-and-skin
+      segmentation model was the other way in and was not tried.
+      *Auto adjust sets it* (`auto._faces_for`) for what is left once
+      exposure, contrast and shadows are set: when the lightest main face is
+      then still under 0.36, the faces go 0.6 of the way to 0.42, by one stop
+      at most (+65), in full from 0.30 down and less just under 0.36 so two
+      like frames do not jump apart. Judged on the lightest face, as a
+      backlit picture is: one well lit face means the light is fine and
+      darker faces are darker skin. Each photo's own, shared within a burst
+      of 3 seconds like shadows, except that a frame whose lightest face is
+      clearly lit (0.45) neither takes nor gives (first built without that:
+      7C2A1646, a face at 0.86, got its neighbour's +15).
+      *Darkening* (`adjust._tone_curve`): exposure below 0 now follows the
+      bend brightening uses, so the middle comes down and white stays. And
+      auto adjust darkens only when the faces are above 0.65 (was 0.55).
+      jla 179A1045 at -0.5 stop, released code against this: pure white 5.8 %
+      of the picture as shot, to none against 2.4 %; the brightest hundredth
+      0.99 to 0.85 against 0.98; the face 0.59 to 0.50 against 0.52. Auto
+      adjust now leaves its exposure and sets Highlights -50 (white 1.8 %,
+      face 0.56), which looks better than either on the sheet.
+      *Measured* on hard-linked copies of four shoots, scanned and auto
+      adjusted by script with the released code and with this, every kept
+      photo then rendered at 1024 px as adjusted and its main faces read
+      (RAW from the camera's JPEG). Photos whose lightest face is under 0.30
+      after auto adjust, before and now: riverside 18 and 5 (of 131 with
+      faces), Thanksgiving 3 and 2 (of 97), krc 2 and 0 (of 79), jla 1 and 0
+      (of 11); by the middle face 27 and 14, 6 and 4, 2 and 1, 1 and 0.
+      Given Faces: riverside 33 of 215, Thanksgiving 7 of 111, krc 3 of 82,
+      jla 1 of 13. A typical one: lightest face 0.26 to 0.32 at +55, 0.22 to
+      0.30 at +65. Nothing else in any photo's adjustment changed, 179A1045
+      apart. Still under 0.30: faces that start very dark (7C2A1788 0.09 to
+      0.13, 7C2A1283 0.14 to 0.19) and photos where no face was found when
+      auto adjust read them (7C2A1671). Before and after sheets of all 44,
+      with the faces enlarged, looked at: brighter faces, no halo or glow
+      seen at that size; the lift is mild on purpose.
+      Cost on a 24 MP JPEG: 0.8 s for Faces alone (as for Shadows alone), 1.0 s
+      for both; 1.8 s at 16 bits. Auto adjust takes as long as before:
+      riverside 54 and 54 s with the released code, 54 and 44 s with this,
+      run one after the other while an app run went on beside them (alone,
+      40 to 44 s with this on three runs).
+      The looks flow (`dev/looks_steps.py`) run again through the app on
+      the 16: the same figures as for 0.4.19 at every step, with Faces
+      listed in both dialogs.
+      *Through the app* (`dev/faces_steps.py`) on the 16 and two photos that
+      get the lift (7C2A1283, 179A1265), from no index: scan 5.2 s, automatic
+      RAW source, "Auto adjust all" 3.8 s (12 of 18 adjusted; the summary
+      says "2 had the faces themselves brightened"), the editor on 7C2A1283
+      (Faces +65 on its slider, the Why line "Faces +65: the faces were still
+      in shade (14 of 100 with the other changes; about 40 looks well lit).
+      Only the faces are brightened, so the rest of the picture stays as it
+      is."), Faces set to +60 by hand on 179A1245 ("You set Faces to +60"),
+      copies in 33.9 s (5 by RawTherapee), nothing left to write, index
+      sound. In the written copies, full size: 7C2A1283 (RawTherapee, 16
+      bits) face 0.07 as shot to 0.24; 179A1265 faces 0.12, 0.21, 0.24 to
+      0.20, 0.30, 0.33; 179A1245 0.51 to 0.62. Screenshots and two full-size
+      crops looked at.
+      Limits and not tried: only the head is lifted, not arms or the rest of
+      a person; the slider does nothing, and says nothing, on a photo where
+      no face is found; a face found in the preview and missed in the copy
+      (or the other way) would make them differ, not looked for; a
+      dark-skinned person well lit and alone in a photo would be read as in
+      shade, as the exposure and shadows rules already do (none in these
+      shoots to try); the Undo beside the Faces line and a look carrying
+      Faces were not clicked; copies written by an earlier version with
+      exposure below 0 are not redone, though they would now come out
+      lighter in the whites; the figures (0.36, 0.30, one stop, 0.45) are
+      set on these four shoots.
+- [x] **The index could be written into by OpenCV** (found and fixed
+      2026-12-03, version 0.4.20). After the second run above a scratch
+      index failed SQLite's check; page 9 of the file began with OpenCV's
+      text "[ WARN:74@11.506] global net_impl_backend.cpp:388
+      setPreferableTarget Targets are not supported...". `faces._QuietStderr`
+      silenced the model libraries by swapping file descriptor 2 for the
+      null device and back. OpenCV's Windows build carries a C runtime of
+      its own (cv2.pyd imports no ucrt) and keeps the handle stderr had when
+      it first wrote, which was the temporary one, closed on the way back.
+      Windows gives a closed handle's number to the next file opened, often
+      the index, and OpenCV prints that warning whenever a face detector is
+      made (a new one is made whenever all are busy), into that file.
+      Reproduced without threads (the scratch script: OpenCV imported while
+      silenced, six SQLite files opened, detectors made): 2 of 40 databases
+      written into with the released code, 0 of 40 now. This is the cause of
+      the two malformed indexes noted under item 3 ("cause not found"), and
+      it could happen in the installed app, to a real folder's index, during
+      a scan or auto adjust; no report of it. Now: descriptor 2 is left
+      alone on Windows, and the chatter is turned down by the libraries' own
+      settings before they load (`photofocus/__init__.py`: OpenCV's warning
+      is gone; MediaPipe's "INFO: [file.cc:36]" lines still reach the
+      engine's stderr, 373 lines for a 13-photo auto adjust, and `app/main.js`
+      keeps them out of the text shown when the engine stops). 13 auto
+      adjust runs over the four shoots and the app runs since: every index
+      sound. Not done: a way for the app to notice and rebuild a damaged
+      index (a scan from nothing does it by hand: Clean up, then scan); the
+      same swap is still used on macOS and Linux, where every library
+      shares one descriptor table and it is safe, but two threads leaving
+      it at once can leave stderr silenced.
 - [x] **Colour on a preset goes by what the camera recorded** (finding 1
       above; 2026-12-02, version 0.4.18). `fix._by_camera`:
       for a photo not on automatic white balance (camera's JPEG and JPEG
@@ -1237,6 +1348,38 @@ Not part of 1-6, still to do:
       added later as an optional feature. Claude judges near-tie groups from
       thumbnails (stage 5 above). Sends images off the machine, so it stays off
       unless switched on.
+- [x] **Local vision models tried, not adopted** (2026-12-03, asked by the
+      user: "try out gemma4 and florence-2"). Nothing changed in the code.
+      Machine: Core Ultra 9 185H (16 cores), 32 GB, RTX 4050 6 GB. Gemma 4
+      E2B and E4B (Apache 2.0; 4-bit files 2.7 and 4.4 GB, plus 0.5 GB for the
+      part that reads pictures) through llama.cpp b12948; Florence-2 base and
+      large (MIT; 0.46 and 1.55 GB) through PyTorch on the processor. Pictures
+      at 1024 px from hard-linked copies of Thanksgiving and krc, scanned by
+      script.
+      *Describing a photo* (the 16 representative): Gemma's caption and tags
+      were right in substance on all 16 for both sizes (E2B counted a
+      group of ten as seven), E4B a little more specific
+      ("kurta", "pointing", "cooking") but calling the staircase groups
+      "students" in a "school" twice. Seconds a photo: E2B 9.3 on the
+      processor, 1.3 on the graphics card; E4B 13.5 and 2.3. Florence-2's
+      short caption is right but generic ("A group of people sitting on the
+      stairs of a house") with small slips (a table that is not there, a
+      "thumbs up"), 3.8 s (base) and 10.1 s (large) on the processor; its
+      long caption invents ("nine boys and nine girls").
+      *Picking the better of two burst frames* (the 40 closest groups, each
+      asked in both orders): E2B chose whichever frame was shown second 79
+      times of 80, E4B 75 of 80. On 15 pairs where the app's own measurement
+      finds closed eyes in one frame, at the model's finest view of the
+      picture (1120 tokens), E4B chose the second 30 of 30. No use for
+      picking.
+      *Closed eyes in one photo* (E4B, the 16): none found at the default
+      view; at the finest, 7C2A1348 found (2 closed, 1 looking away) and
+      179A1266's half-closed eyes missed; people counted as 11 in groups of
+      9 or 10.
+      Not tried: Gemma with its reasoning left on (without a forced answer
+      form it reasoned aloud past the answer limit), both frames in one
+      picture side by side, face crops, Florence-2 on the graphics card or
+      as ONNX, Qwen3-VL, a machine without a graphics card.
 
 ## Build phases
 

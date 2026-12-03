@@ -122,10 +122,18 @@ installer (about 10 minutes, 324 MB) and publishes the GitHub release that
 installed copies update from. The feature commit comes first, written for the
 owner in plain words (see `git log`); the version commit is made by the script.
 
-## State at hand-off (2026-12-02, version 0.4.19)
+## State at hand-off (2026-12-03, version 0.4.20)
 
 Done in the last sessions, all recorded in PLAN.md with figures:
 
+- **Faces** (0.4.20): a slider that brightens the faces of a picture and
+  nothing else, set by auto adjust when faces are still in shade after
+  exposure and shadows (people small in a bright scene). Darkening now keeps
+  white where it is.
+- **The index could be damaged on Windows** (fixed in 0.4.20): OpenCV wrote
+  its warnings into whatever file had taken over a closed stderr handle, often
+  `index.db`. Never redirect file descriptor 2 in the engine again
+  (`faces._QuietStderr` says why).
 - **Highlights and shadows** (0.4.11): two sliders that work on areas of the
   picture, set by auto adjust; with the RAW source on RawTherapee, blown
   highlights are brought back from the sensor data.
@@ -159,8 +167,10 @@ Open work, in PLAN.md's order (photo quality first):
    then, shared only within a burst (3 seconds). Faces in shade against a
    lighter background get an exposure lift of their own, with highlights
    held (2026-12-01, "backlit" in `auto.py`; found on a light-skinned family
-   at the riverside). Open: people small in a scene stay dim; the figures
-   were set on these six shoots only.
+   at the riverside). Faces still in shade after that are brightened by
+   themselves (2026-12-03, the Faces slider). Open: the lift covers the head
+   only, not the rest of a person; the figures were set on these shoots
+   only; a local vision model for picking was tried and is no use (PLAN.md).
 2. Looks and sync (item 4): done 2026-12-02, released in 0.4.19 (see
    PLAN.md). Looks are kept in the folder, exported and imported as a file;
    "Undo look" goes back 20. The two file dialogs were not clicked by hand.

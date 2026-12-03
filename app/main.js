@@ -77,7 +77,11 @@ function startEngine() {
       if (m) { port = Number(m[1]); resolve(port); }
     });
     engine.stderr.on('data', (chunk) => {
-      err = (err + chunk).slice(-4000);
+      // The face models print start-up chatter here ("INFO: [file.cc:36] ..."); it is
+      // no longer silenced in the engine (see faces._QuietStderr), and must not
+      // push a real error out of what the dialog below shows.
+      const said = String(chunk).split(/\r?\n/).filter((l) => !/^(INFO|WARNING): \[[\w.]+:\d+\]/.test(l)).join('\n');
+      err = (err + said).slice(-4000);
       process.stderr.write(chunk);
     });
     engine.on('error', reject);

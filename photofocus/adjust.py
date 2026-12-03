@@ -10,6 +10,7 @@ written to _fixed/.
   contrast    -1 .. +1
   highlights  -1 (bring bright parts down) .. +1 (brighten them); dark parts untouched
   shadows     -1 (deepen dark parts) .. +1 (lift them); bright parts untouched
+  faces       0 .. 1: brighten the faces in the picture, and nothing else
   saturation  -1 (black and white) .. +1 (twice as colourful)
   angle       degrees to turn the picture clockwise to level it, -10 .. +10;
               the corners left empty by the turn are trimmed away (level.py)
@@ -26,10 +27,10 @@ from PIL import Image, ImageEnhance
 
 DEFAULT = {"amount": 1.0, "temp": 0.0, "tint": 0.0,
            "exposure": 0.0, "contrast": 0.0, "highlights": 0.0, "shadows": 0.0,
-           "saturation": 0.0, "angle": 0.0, "turn": 0.0}
+           "faces": 0.0, "saturation": 0.0, "angle": 0.0, "turn": 0.0}
 RANGES = {"amount": (0.0, 2.0), "temp": (-1.0, 1.0), "tint": (-1.0, 1.0),
           "exposure": (-2.0, 2.0), "contrast": (-1.0, 1.0), "highlights": (-1.0, 1.0),
-          "shadows": (-1.0, 1.0), "saturation": (-1.0, 1.0),
+          "shadows": (-1.0, 1.0), "faces": (0.0, 1.0), "saturation": (-1.0, 1.0),
           "angle": (-10.0, 10.0), "turn": (0.0, 3.0)}
 OWN = ("angle", "turn")   # each photo's own, never shared with the others of its scene
 TEMP_SCALE = 0.30   # log gain at full warmth: red x1.35, blue /1.35
@@ -60,7 +61,7 @@ def tone_neutral(adj: dict) -> bool:
     tone change, no leveling and no turning. (A photo that is neutral here and needs no
     white balance either is copied as it is, without being saved again.)"""
     return all(abs(adj.get(k, 0.0)) < 1e-6 for k in ("exposure", "contrast", "highlights", "shadows",
-                                                  "saturation", "angle", "turn"))
+                                                  "faces", "saturation", "angle", "turn"))
 
 
 def sig(adj: dict) -> str:
@@ -116,8 +117,12 @@ def _tone_curve(adj: dict, levels: int) -> np.ndarray | None:
     if abs(ev) >= 1e-6:
         lin = np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
         g = 2.0 ** ev
-        # Brightening follows a shoulder so white stays white and nothing clips.
-        lin = lin * g / (1.0 + (g - 1.0) * lin) if g > 1 else lin * g
+        # Both ways along a bend that keeps white where it is: brightening
+        # rolls off towards white and never clips, and darkening brings the
+        # middle down without turning white grey (these pictures have nothing
+        # above white to bring back; a RAW's blown highlights are RawTherapee's
+        # to recover, fix.py).
+        lin = lin * g / (1.0 + (g - 1.0) * lin)
         x = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * np.power(lin, 1 / 2.4) - 0.055)
     if c > 0:
         s = x * x * (3 - 2 * x)
@@ -171,16 +176,82 @@ def _enc_out() -> np.ndarray:
     return _ENC_OUT
 
 
-def _surroundings(a: np.ndarray, top: float) -> np.ndarray:
-    """How light the surroundings of each pixel are, 0 .. 1, as a small picture."""
+def _small_lum(a: np.ndarray, top: float) -> np.ndarray:
+    """The brightness of the picture, 0 .. 1, as a small picture."""
     import cv2
 
     h, w = a.shape[:2]
     k = min(1.0, _REGION_EDGE / max(h, w))
     small = cv2.resize(a, (max(1, round(w * k)), max(1, round(h * k))), interpolation=cv2.INTER_AREA)
-    lum = (small.astype(np.float32) / top) @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
-    r = max(2, round(max(small.shape[:2]) * _REGION_RADIUS))
+    return (small.astype(np.float32) / top) @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+
+
+def _surroundings(a: np.ndarray, top: float, lum: np.ndarray | None = None) -> np.ndarray:
+    """How light the surroundings of each pixel are, 0 .. 1, as a small picture."""
+    import cv2
+
+    lum = _small_lum(a, top) if lum is None else lum
+    r = max(2, round(max(lum.shape[:2]) * _REGION_RADIUS))
     return np.clip(cv2.ximgproc.guidedFilter(lum, lum, r, _REGION_EPS), 0.0, 1.0)
+
+
+# --- faces ---------------------------------------------------------------------
+#
+# Brightening faces only: for people in shade whose surroundings are not dark
+# (a sunny field, a bright room), where Shadows does not reach them and
+# Exposure would wash out everything else. Each main face found in the picture
+# gets the same lift, so the faces keep their tones against each other; it
+# fades out past the edge of the face and is fitted to the picture's edges like
+# highlights and shadows, so a bright background beside a cheek is not lifted
+# with it.
+
+_FACE_STOPS = 1.5      # stops of lift at full strength
+_FACE_EDGE = 1024      # faces are looked for on a copy this long, whatever the picture's size
+_FACE_RX, _FACE_RY = 0.62, 0.80   # the oval of a face, as shares of its box
+_FACE_DOWN = 0.08      # ... centred this much of the box below its middle (the chin and neck, not the hair)
+_FACE_FADE = (0.85, 1.7)   # full inside this share of the oval, nothing beyond that
+
+
+def face_boxes(a: np.ndarray) -> list[tuple[float, float, float, float]]:
+    """(x, y, w, h) of each main face of an upright RGB array of 8 or 16 bits,
+    as shares of its width and height; empty when there are none or the face
+    model cannot be used."""
+    import cv2
+
+    h, w = a.shape[:2]
+    k = min(1.0, _FACE_EDGE / max(h, w))
+    small = a if k == 1.0 else cv2.resize(a, (max(1, round(w * k)), max(1, round(h * k))),
+                                          interpolation=cv2.INTER_AREA)
+    small = np.ascontiguousarray(to8(small))
+    try:
+        from photofocus import faces
+        found = faces.main_boxes(small)
+    except Exception:  # noqa: BLE001 - no model: the picture is left as it is
+        return []
+    sh, sw = small.shape[:2]
+    return [(x / sw, y / sh, bw / sw, bh / sh) for x, y, bw, bh in found]
+
+
+def face_map(lum: np.ndarray, boxes: list[tuple[float, float, float, float]]) -> np.ndarray | None:
+    """How much of the faces' lift each pixel of the small picture `lum`
+    (brightness 0 .. 1) gets, 0 .. 1; None when there are no faces."""
+    if not boxes:
+        return None
+    import cv2
+
+    h, w = lum.shape[:2]
+    ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+    m = np.zeros((h, w), dtype=np.float32)
+    widths = []
+    for x, y, bw, bh in boxes:
+        cx, cy = (x + bw / 2) * w, (y + bh / 2 + _FACE_DOWN * bh) * h
+        rx, ry = max(1.0, _FACE_RX * bw * w), max(1.0, _FACE_RY * bh * h)
+        d = np.sqrt(((xs - cx) / rx) ** 2 + ((ys - cy) / ry) ** 2)
+        t = np.clip((d - _FACE_FADE[0]) / (_FACE_FADE[1] - _FACE_FADE[0]), 0.0, 1.0)
+        m = np.maximum(m, 1.0 - t * t * (3.0 - 2.0 * t))
+        widths.append(bw * w)
+    r = int(min(max(2, round(0.5 * min(widths))), max(2, round(max(h, w) * _REGION_RADIUS))))
+    return np.clip(cv2.ximgproc.guidedFilter(lum, m, r, _REGION_EPS), 0.0, 1.0)
 
 
 def region_stops(light: np.ndarray, highlights: float, shadows: float) -> np.ndarray:
@@ -209,16 +280,26 @@ def _table8(stops: np.ndarray):
     return lo, step, np.rint(np.clip(enc, 0, 1) * 255.0).astype(np.uint8).ravel()
 
 
-def apply_regions(a: np.ndarray, highlights: float, shadows: float) -> np.ndarray:
-    """Highlights and shadows on an upright RGB array of 8 or 16 bits a colour;
-    the same type comes back."""
-    if abs(highlights) < 1e-6 and abs(shadows) < 1e-6:
+def apply_regions(a: np.ndarray, highlights: float, shadows: float, faces: float = 0.0,
+                  boxes: list | None = None) -> np.ndarray:
+    """Highlights, shadows and the faces' lift on an upright RGB array of 8 or
+    16 bits a colour; the same type comes back. `boxes` are the faces to lift
+    (face_boxes), looked for here when not given."""
+    regions = abs(highlights) >= 1e-6 or abs(shadows) >= 1e-6
+    if not regions and faces < 1e-6:
         return a
     import cv2
 
     bits = 16 if a.dtype == np.uint16 else 8
     top = float((1 << bits) - 1)
-    stops = region_stops(_surroundings(a, top), highlights, shadows)
+    lum = _small_lum(a, top)
+    lit = face_map(lum, face_boxes(a) if boxes is None else boxes) if faces >= 1e-6 else None
+    if lit is None and not regions:
+        return a
+    stops = (region_stops(_surroundings(a, top, lum), highlights, shadows) if regions
+             else np.zeros(lum.shape, dtype=np.float32))
+    if lit is not None:
+        stops = stops + np.float32(faces * _FACE_STOPS) * lit
     h, w = a.shape[:2]
     lin_in = _lin_in(bits)
     enc = np.rint(_enc_out() * top).astype(a.dtype)   # straight to output levels
@@ -257,7 +338,8 @@ def turned(im: Image.Image, adj: dict | None) -> Image.Image:
 
 
 def apply_tone(im: Image.Image, adj: dict | None) -> Image.Image:
-    """Turning, leveling, exposure, contrast and saturation on an RGB image."""
+    """Turning, leveling, exposure, contrast, highlights, shadows, the faces'
+    lift and saturation on an RGB image."""
     if not adj or tone_neutral(adj):
         return im
     im = turned(im, adj)
@@ -268,8 +350,9 @@ def apply_tone(im: Image.Image, adj: dict | None) -> Image.Image:
     lut = _tone_lut(adj)
     if lut is not None:
         im = im.point(lut * 3)
-    if abs(adj.get("highlights", 0.0)) >= 1e-6 or abs(adj.get("shadows", 0.0)) >= 1e-6:
-        im = Image.fromarray(apply_regions(np.asarray(im.convert("RGB")), adj["highlights"], adj["shadows"]))
+    if any(abs(adj.get(k, 0.0)) >= 1e-6 for k in ("highlights", "shadows", "faces")):
+        im = Image.fromarray(apply_regions(np.asarray(im.convert("RGB")), adj["highlights"], adj["shadows"],
+                                           adj.get("faces", 0.0)))
     if abs(adj["saturation"]) >= 1e-6:
         im = ImageEnhance.Color(im).enhance(1.0 + adj["saturation"])
     return im
@@ -293,8 +376,8 @@ def to8(a: np.ndarray) -> np.ndarray:
 
 def apply_tone16(a: np.ndarray, adj: dict | None) -> np.ndarray:
     """`apply_tone` for an upright RGB picture held as a 16-bit array: turning,
-    leveling, exposure, contrast, highlights and shadows, and saturation, in
-    that order."""
+    leveling, exposure, contrast, highlights, shadows and faces, and
+    saturation, in that order."""
     if not adj or tone_neutral(adj):
         return a
     k = int(round(adj.get("turn", 0.0))) % 4
@@ -307,7 +390,7 @@ def apply_tone16(a: np.ndarray, adj: dict | None) -> np.ndarray:
     curve = _tone_curve(adj, 65536)
     if curve is not None:
         a = np.round(curve * 65535.0).astype(np.uint16)[a]
-    a = apply_regions(a, adj.get("highlights", 0.0), adj.get("shadows", 0.0))
+    a = apply_regions(a, adj.get("highlights", 0.0), adj.get("shadows", 0.0), adj.get("faces", 0.0))
     if abs(adj["saturation"]) >= 1e-6:
         # As Pillow's colour control does it: away from (or towards) the grey of each pixel.
         f = np.float32(1.0 + adj["saturation"])

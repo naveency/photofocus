@@ -150,7 +150,7 @@ CREATE TABLE IF NOT EXISTS sources (
 -- Why the app decided what it did about a photo (explain.py turns these into
 -- sentences). One row per photo and topic, written by the stage that decided:
 -- exact / near / scene / cross (which shot is kept), flag (worth a second
--- look), exposure / contrast / highlights / shadows / angle (auto adjust),
+-- look), exposure / contrast / highlights / shadows / faces / angle (auto adjust),
 -- wb and source (written copies). `facts` holds the figures as JSON.
 CREATE TABLE IF NOT EXISTS reasons (
     file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,

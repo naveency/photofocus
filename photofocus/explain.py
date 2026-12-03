@@ -6,7 +6,7 @@ the figures behind it (table `reasons`, one row per photo and topic):
   exact, near, scene, cross   which shot of a group is kept (grouping.py,
                               neardup.py, pick.py, scenes.py, library.py)
   flag                        worth a second look (cull.py)
-  exposure, contrast, highlights, shadows, angle
+  exposure, contrast, highlights, shadows, faces, angle
                               auto adjust (auto.py)
   wb, source                  how the copy is made (fix.py; also worked out
                               live for the panel, the same way)
@@ -31,7 +31,7 @@ import time
 from pathlib import Path, PurePosixPath
 
 GROUP_TOPICS = ("cross", "exact", "near", "scene")
-TONE = ("exposure", "contrast", "highlights", "shadows", "angle")
+TONE = ("exposure", "contrast", "highlights", "shadows", "faces", "angle")
 ORDER = (*GROUP_TOPICS, "flag", "source", "wb", *TONE)
 WHY_NAME = "WHY.txt"   # written into _dupes and _rejected
 
@@ -359,7 +359,7 @@ def _scene_words(f: dict, value: str, unit_own: str) -> str:
     if n < 2 or not f.get("from_scene") or "scene_value" in f:   # the last is said by tone_sentence
         return ""
     own = f.get("own", 0.0)
-    if f.get("burst_n"):   # shadows: shared by the frames of a burst only (auto.run)
+    if f.get("burst_n"):   # shadows and faces: shared by the frames of a burst only (auto.run)
         n = f["burst_n"]
         if abs(own) < 1e-6:
             return (f" This photo got none on its own (no face in shade was found in it); it shares the value of "
@@ -492,6 +492,17 @@ def _tone_sentence(topic: str, code: str, f: dict) -> tuple[str, bool]:
                     + _scene_words(f, "0", slider(f.get("own", 0.0)))), False
         return ("Shadows left alone: there are no faces in shade, and dark clothes and rooms are meant to stay dark."
                 + _scene_words(f, "0", slider(f.get("own", 0.0)))), False
+    if topic == "faces":
+        fl = f.get("face")
+        if changed:
+            return ((f"Faces {slider(v)}: the faces were still in shade ({level(fl)} with the other changes; about "
+                     "40 looks well lit). Only the faces are brightened, so the rest of the picture stays as it is.")
+                    if fl is not None else f"Faces {slider(v)}: the faces are brightened.") + \
+                _scene_words(f, slider(v), slider(f.get("own", 0.0))), True
+        if code == "lit" and fl is not None:
+            return (f"Faces left alone: the lightest face is lit well enough ({level(fl)})."
+                    + _scene_words(f, "0", slider(f.get("own", 0.0)))), False
+        return "Faces left alone: no faces were found." + _scene_words(f, "0", slider(f.get("own", 0.0))), False
     if topic == "angle":
         if changed:
             by = {"upright": "the upright lines in it (walls, door frames, posts)",
@@ -621,15 +632,15 @@ def source_sentence(code: str, f: dict) -> tuple[str, bool]:
 
 _HELP = {"cross": "picks", "exact": "picks", "near": "picks", "scene": "scenes", "flag": "flags",
          "source": "raw", "wb": "colour", "look": "looks", "exposure": "tone", "contrast": "tone", "highlights": "tone",
-         "shadows": "tone", "angle": "level"}
+         "shadows": "tone", "faces": "tone", "angle": "level"}
 _TOPIC_LABEL = {"cross": "Kept or set aside", "exact": "Kept or set aside", "near": "Kept or set aside",
                 "scene": "Same scene", "flag": "Second look", "source": "From the RAW", "wb": "Colour",
                 "look": "Look",
                 "exposure": "Exposure", "contrast": "Contrast", "highlights": "Highlights",
-                "shadows": "Shadows", "angle": "Level"}
+                "shadows": "Shadows", "faces": "Faces", "angle": "Level"}
 _ADJ_LABEL = {"amount": "White balance correction", "temp": "Warmth", "tint": "Tint", "exposure": "Exposure",
               "contrast": "Contrast", "highlights": "Highlights", "shadows": "Shadows",
-              "saturation": "Saturation", "angle": "Level", "turn": "Rotation"}
+              "faces": "Faces", "saturation": "Saturation", "angle": "Level", "turn": "Rotation"}
 
 
 def _adj_text(key: str, v: float) -> str:
@@ -939,6 +950,7 @@ def auto_summary(conn, root: Path | None = None) -> list[dict]:
     groups = [
         ("highlights", lambda f: f["value"] < 0, "had bright windows, walls or lamps brought down", None),
         ("shadows", lambda f: f["value"] > 0, "had faces in shade lifted", None),
+        ("faces", lambda f: f["value"] > 0, "had the faces themselves brightened", None),
         ("exposure", lambda f: f["value"] > 0 and f.get("top") is not None,
          "had faces against a lighter background brightened", "had faces against a lighter background brightened"),
         ("exposure", lambda f: f["value"] > 0 and f.get("top") is None, "were brightened", "was brightened"),
@@ -952,7 +964,7 @@ def auto_summary(conn, root: Path | None = None) -> list[dict]:
                and not (topic == "highlights" and h[0] == "backlit")]
         if ids:
             lines.append({"text": f"{len(ids)} {(one or many) if len(ids) == 1 else many}.", "ids": ids, "sub": True})
-    shared = [fid for fid in changed if any((h := holds(fid, t)) and h[1].get("from_scene") for t in TONE[:4])]
+    shared = [fid for fid in changed if any((h := holds(fid, t)) and h[1].get("from_scene") for t in TONE[:5])]
     if shared:
         its = "its" if len(shared) == 1 else "their"
         lines.append({"text": f"{plural(len(shared), 'photo')} got the value of {its} scene rather than {its} own, "

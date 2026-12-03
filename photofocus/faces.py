@@ -70,14 +70,27 @@ def _iou(a, b) -> float:
 
 class _QuietStderr:
     """Silence stderr at the file-descriptor level. The model libraries print
-    start-up chatter from native code, which Python-level logging can't reach."""
+    start-up chatter from native code, which Python-level logging can't reach.
+
+    Not on Windows, where it once damaged the index. OpenCV there carries a C
+    runtime of its own and keeps the handle stderr had when it first wrote.
+    Swapping descriptor 2 closes that handle; Windows gives its number to the
+    next file opened, which is often the folder's index; and OpenCV's next
+    warning (one is printed whenever a face detector is made) is written into
+    the middle of that file. The chatter is turned down by the libraries' own
+    settings instead (photofocus/__init__.py)."""
 
     def __enter__(self):
+        self._saved = None
+        if os.name == "nt":
+            return
         self._saved = os.dup(2)
         self._null = os.open(os.devnull, os.O_WRONLY)
         os.dup2(self._null, 2)
 
     def __exit__(self, *exc):
+        if self._saved is None:
+            return
         os.dup2(self._saved, 2)
         os.close(self._null)
         os.close(self._saved)
@@ -226,3 +239,42 @@ class FaceScorer:
             "face_sharp": float(np.mean([f["sharp"] for f in faces])) if faces else None,
             "detail": faces,
         }
+
+
+class Finder(FaceScorer):
+    """The face detector alone, without the model that reads the eyes: for
+    work that only needs to know where the faces are (adjust.py)."""
+
+    def _load(self):
+        import cv2
+
+        self._cv2 = cv2
+        self._det = cv2.FaceDetectorYN.create(
+            _model_path("face_detection_yunet_2023mar.onnx"), "", (320, 320), _MIN_SCORE, 0.3, 5000)
+
+    def close(self):
+        pass
+
+
+# Finders are lent out one per call and handed back (one cannot be shared
+# between threads); a new one is made only when every existing one is busy.
+_finders: list[Finder] = []
+_finders_lock = threading.Lock()
+
+
+def main_boxes(rgb: np.ndarray) -> list[tuple[float, float, float, float]]:
+    """(x, y, w, h) of each main face in an upright 8-bit RGB array, in its
+    pixels. Background faces are left out, as in `score`."""
+    with _finders_lock:
+        finder = _finders.pop() if _finders else None
+    if finder is None:
+        finder = Finder()
+    try:
+        boxes = [b for b in finder._detect(rgb) if b[2] >= _MIN_FACE_PX]
+    finally:
+        with _finders_lock:
+            _finders.append(finder)
+    if not boxes:
+        return []
+    biggest = max(b[2] for b in boxes)
+    return [tuple(b[:4]) for b in boxes if b[2] >= _BACKGROUND_RATIO * biggest]

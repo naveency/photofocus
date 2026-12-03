@@ -304,7 +304,7 @@ const HELP = [
     'Brightness is given from 0 (black) to 100 (white). A face at 40 is well lit; a typical spot in a normal picture is somewhere between 30 and 66.',
     'A share of the picture is given as "a third", "a fifth" or "3 in 100 parts".',
     'Exposure is in stops, as on a camera: +0.3 is a third of a stop brighter, +1 twice as bright.',
-    'Contrast, highlights and shadows are given as on the sliders in Edit: -45 means the Highlights slider at -45.']],
+    'Contrast, highlights, shadows and faces are given as on the sliders in Edit: -45 means the Highlights slider at -45.']],
   ['picks', 'Duplicates, and which shot is kept', [
     'Exact copies are files with the same bytes. The copy with the plainest name and place is kept: not in a folder called backup or copy, no "(1)" or "copy" in the name, the shallowest folder, the shortest name.',
     'The same picture at another size or quality: the largest is kept.',
@@ -319,12 +319,13 @@ const HELP = [
     'Nearly black: average brightness under 6 of 100, or nine tenths of it black. Blown out: more than 60 in 100 parts pure white. Blank: brightness hardly changes across the frame.',
     'Screenshots: "screenshot" in the name, or a PNG with no camera recorded. Very short videos: under 1.5 seconds.',
     'These are only suggestions. They are never set aside for you.']],
-  ['tone', 'Auto adjust: exposure, contrast, highlights, shadows', [
-    'Exposure. A picture whose typical spot is below 30 is brightened part of the way towards 40, by two thirds of a stop at most, and by half as much when lamps or windows in it are already white. When there are faces, it is brightened only if the faces are darker than 35, and never past 42. A picture above 66 with parts gone white is darkened, by half a stop at most, unless that would make the faces darker than 55. A change under a fifth of a stop is not made.',
+  ['tone', 'Auto adjust: exposure, contrast, highlights, shadows, faces', [
+    'Exposure. A picture whose typical spot is below 30 is brightened part of the way towards 40, by two thirds of a stop at most, and by half as much when lamps or windows in it are already white. When there are faces, it is brightened only if the faces are darker than 35, and never past 42. A picture above 66 with parts gone white is darkened, by half a stop at most, and only when its faces are brighter than 65. Darkening brings the middle of the picture down and leaves white where it is. A change under a fifth of a stop is not made.',
     'Contrast. When the darkest and brightest parts are less than 65 apart, contrast is added to close the gap, up to +30.',
     'Highlights. When more than 8 in 100 parts of the picture have bright surroundings (above 80: a window, a white wall, a lamp, a screen), they are brought down, more the more of them there is, to -50 at most. Only when the brightest parts reach white: a light picture that never gets there would only turn grey.',
     'Shadows. Lifted only for faces still darker than 40 after the exposure change, up to +50. Dark clothes and dark rooms are left dark.',
-    'Photos of one scene (one camera, under 90 seconds apart) share the middle value of their own exposure, contrast and highlights, so they match. Shadows are each photo\'s own, since they are for its faces; only shots within 3 seconds of each other share theirs. One exception to the sharing: a photo is never brightened past what its own faces allow, nor darkened when its faces are not bright, even if the rest of its scene is. The Why panel says when a photo got its scene\'s value rather than its own.',
+    'Faces. When the lightest face is still darker than 36 after all of that (people in shade in a bright scene, where Shadows does not reach them), the faces themselves are brightened part of the way to 42, by one stop at most (+65; in full from 30 down, less just under 36), and the rest of the picture is left as it is. Every face gets the same lift, so they keep their tones against each other; when one face is well lit already, none is touched.',
+    'Photos of one scene (one camera, under 90 seconds apart) share the middle value of their own exposure, contrast and highlights, so they match. Shadows and Faces are each photo\'s own, since they are for its faces; only shots within 3 seconds of each other share theirs. One exception to the sharing: a photo is never brightened past what its own faces allow, nor darkened when its faces are not bright, even if the rest of its scene is. The Why panel says when a photo got its scene\'s value rather than its own.',
     'Every value is an ordinary slider in Edit. "Undo" beside a line puts that slider back; "Undo auto adjust" puts back every photo you have not changed since.']],
   ['looks', 'Looks and copied settings', [
     'A look is a set of slider values with a name. It carries only the settings that were ticked when it was saved. Applying it sets those on each photo and leaves the photo\'s other settings alone: a look of warmth and saturation goes over the exposure auto adjust gave each photo.',
@@ -795,7 +796,7 @@ const STEP_HELP = {
     ['How colour is corrected.', 'White balance is judged for each photo and evened out across photos taken together, so a burst does not come out a different colour in each frame. Corrected photos get _wb at the end of their name.'],
     ['RAW: camera\'s own picture.', 'Uses the full-size picture the camera stores inside every RAW file. Fast, about a second a photo, with the camera\'s colour, noise reduction and lens correction. Right for most shoots.'],
     ['RAW: develop from sensor data.', 'Converts the RAW with RawTherapee in the background. Choose it when photos need a large exposure or colour change, or have blown highlights. About 6 seconds a photo and larger files. It applies to the whole folder.'],
-    ['Edit photos.', 'Opens the Edit tab, where you can change any photo by hand: rotate it, level it, and set white balance amount, warmth, tint, exposure, contrast, highlights, shadows and saturation. "Auto adjust" there sets exposure, contrast, highlights, shadows and leveling for one photo or for all of them, and can be undone.'],
+    ['Edit photos.', 'Opens the Edit tab, where you can change any photo by hand: rotate it, level it, and set white balance amount, warmth, tint, exposure, contrast, highlights, shadows, faces and saturation. "Auto adjust" there sets exposure, contrast, highlights, shadows, faces and leveling for one photo or for all of them, and can be undone.'],
     ['Running it again.', 'Only what changed is rewritten: photos you adjusted, a different RAW choice, or picks you changed. Copies of photos you have since set aside are removed from _fixed.'],
   ],
   6: [
@@ -1836,6 +1837,7 @@ const SLIDERS = [
   ['contrast', 'Contrast', 0.02, (v) => signed(v * 100)],
   ['highlights', 'Highlights (bright areas)', 0.02, (v) => signed(v * 100)],
   ['shadows', 'Shadows (dark areas)', 0.02, (v) => signed(v * 100)],
+  ['faces', 'Faces (brighten faces only)', 0.02, (v) => signed(v * 100)],
   ['saturation', 'Saturation', 0.02, (v) => signed(v * 100)],
   ['angle', 'Level (straighten a tilt)', 0.1, (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}°`],
 ];
@@ -1853,7 +1855,7 @@ const adjTag = (p) => {
 // sets those and leaves a photo's other settings alone. Sync is the same
 // without a name: the ticked settings of one photo copied to others.
 const LOOK_LABEL = { amount: 'White balance correction', temp: 'Warmth', tint: 'Tint', exposure: 'Exposure',
-  contrast: 'Contrast', highlights: 'Highlights', shadows: 'Shadows', saturation: 'Saturation' };
+  contrast: 'Contrast', highlights: 'Highlights', shadows: 'Shadows', faces: 'Faces', saturation: 'Saturation' };
 const lookValue = (key, v) => SLIDERS.find(([k]) => k === key)[3](v);
 const lookWords = (values) => Object.keys(LOOK_LABEL).filter((k) => k in values)
   .map((k) => `${LOOK_LABEL[k]} ${lookValue(k, values[k])}`).join(', ');
@@ -2098,7 +2100,7 @@ function viewColour(view) {
       title: `Auto adjust ${plural(S.photos.length - byHand, 'photo')}?`,
       body: h('div', {},
         h('p', { class: 'import-line' }, 'Each photo gets the exposure and contrast it needs, bright areas such as windows are brought down, ' +
-          'shadows are lifted where faces are in them, and it is turned level where it leans. ' +
+          'shadows are lifted where faces are in them, faces still in shade are brightened by themselves, and it is turned level where it leans. ' +
           'Photos taken together get the same exposure and contrast. White balance is automatic already.'),
         h('p', { class: 'import-line' }, (byHand ? `${plural(byHand, 'photo')} you adjusted yourself ${byHand === 1 ? 'is' : 'are'} left alone. ` : '') +
           'Nothing is written until you press "Write corrected copies", and "Undo auto adjust" puts every photo back as it was.')),
@@ -2299,18 +2301,18 @@ function viewEditor(view) {
     return row;
   });
 
-  // Auto adjust: exposure, contrast, highlights, shadows and leveling worked out from the picture
+  // Auto adjust: exposure, contrast, highlights, shadows, faces and leveling worked out from the picture
   // and put on the sliders. The same button then takes them off again.
   let beforeAuto = null;
   const setAll = (values) => { SLIDERS.forEach(([key], i) => { if (key in values) rows[i]._set(values[key]); }); changed(); };
-  const auto = h('button', { class: 'btn', title: 'Work out exposure, contrast, highlights, shadows and leveling from the picture' }, 'Auto adjust');
+  const auto = h('button', { class: 'btn', title: 'Work out exposure, contrast, highlights, shadows, faces and leveling from the picture' }, 'Auto adjust');
   auto.onclick = async () => {
     if (beforeAuto) { setAll(beforeAuto); beforeAuto = null; auto.textContent = 'Auto adjust'; return; }
     auto.disabled = true; auto.textContent = 'Looking…';
     try {
       const r = await api(`/api/auto?${query({ root: S.root, id: p.file_id })}`);
       if (S.editing !== index) return;
-      const same = ['exposure', 'contrast', 'highlights', 'shadows', 'angle'].every((k) => Math.abs(r[k] - adj[k]) < 1e-6);
+      const same = ['exposure', 'contrast', 'highlights', 'shadows', 'faces', 'angle'].every((k) => Math.abs(r[k] - adj[k]) < 1e-6);
       if (same) { toast('Auto adjust would change nothing in this photo.'); auto.textContent = 'Auto adjust'; }
       else { beforeAuto = { ...adj }; setAll(r); auto.textContent = 'Undo auto adjust'; }
     } catch (e) { toast(e.message); auto.textContent = 'Auto adjust'; }

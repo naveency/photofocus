@@ -12,7 +12,15 @@ Everything runs on the machine itself. The engine is this package; the desktop
 app in app/ is a window over it, and `photofocus` is its command line.
 """
 
+import os as _os
+
 __version__ = "0.4.19"
+
+# The model libraries (OpenCV, MediaPipe) print start-up chatter from native
+# code. It is turned down here, by their own settings and before either is
+# loaded, and not by redirecting stderr under them (see faces._QuietStderr).
+for _name, _value in (("OPENCV_LOG_LEVEL", "ERROR"), ("GLOG_minloglevel", "2"), ("TF_CPP_MIN_LOG_LEVEL", "2")):
+    _os.environ.setdefault(_name, _value)
 
 # (letter, what it stands for, whether the tool does it yet). The app's About
 # box and the command line's help are written from this.

@@ -1,5 +1,5 @@
-"""Auto adjust: exposure, contrast, highlights, shadows and leveling worked
-out from the picture.
+"""Auto adjust: exposure, contrast, highlights, shadows, faces and leveling
+worked out from the picture.
 
 White balance is automatic already (fix.py). This does the rest of what a first
 pass over a shoot usually needs, for one photo or for every kept photo:
@@ -14,6 +14,9 @@ pass over a shoot usually needs, for one photo or for every kept photo:
              there is
   shadows    lifted only when the faces are still darker than well lit after
              exposure: dark clothes and dark rooms are left as dark as they are
+  faces      brightened by themselves when they are still in shade after all
+             of that: people small in a bright scene, whom neither exposure
+             nor shadows reaches
   angle      the leveling suggestion of level.py
 
 Warmth, tint, saturation and the white-balance amount are left as they are.
@@ -46,7 +49,7 @@ _DARK, _BRIGHT = 0.30, 0.66   # a middle outside these is worth correcting
 _PART = 0.6          # how much of the way to go: the scene may be meant to be dark or bright
 _MAX_UP, _MAX_DOWN = 0.7, 0.5   # stops
 _LEAST_EV, _LEAST_CONTRAST = 0.2, 0.1   # smaller changes are not worth saving a photo again for
-_FACE_BRIGHT = 0.55  # faces darker than this are not darkened further
+_FACE_BRIGHT = 0.65  # faces darker than this are not darkened further
 _FACE_DARK = 0.35    # only faces darker than this are brightened (skin of any tone, well lit, is above it)
 _FACE_LIT = 0.42     # ... and never beyond this
 _FLAT = 0.75         # the darkest and brightest parts are normally at least this far apart
@@ -57,6 +60,13 @@ _WHITE_FROM, _WHITE_FULL = 0.90, 0.95   # how near white the brightest parts mus
 _SHADOW_FACE = 0.40  # faces darker than this, after exposure, get their shadows lifted ...
 _SHADOW_SLOPE, _MAX_SHADOWS = 5.0, 0.5   # ... by this much per unit they fall short, at most
 _LEAST_REGION = 0.1  # smaller highlights or shadows are not worth it
+# Faces: what is left to do for them once exposure, contrast and shadows are
+# set. Judged on the lightest main face, like a backlit picture: when one face
+# is well lit the light is fine, and darker faces are darker skin.
+_FACES_DIM = 0.36    # the lightest face darker than this, after the rest, has the faces brightened ...
+_FACES_FULL = 0.30   # ... a little just below it and in full from here down (no jump between two like frames) ...
+_MAX_FACES = 1.0     # ... part of the way to well lit, by this many stops at most
+_FACES_CLEAR = 0.45  # a frame whose lightest face is this light takes no lift from its burst
 # Backlit: every main face in shade while the picture around is clearly lighter
 # (a window, a white wall, the sky or a sunny field behind). Shadows alone hardly
 # reach such faces, since what surrounds them is not dark, so exposure lifts the
@@ -73,6 +83,28 @@ _AT_ONCE = 8
 
 def _linear(v: float) -> float:
     return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+
+
+def _encoded(v: float) -> float:
+    return v * 12.92 if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055
+
+
+def _faces_for(top: float, ev: float, contrast: float, sh: float) -> tuple[float, float]:
+    """(the faces value, how bright the lightest face is after this exposure,
+    contrast and shadows) for a picture whose lightest main face is at `top`."""
+    curve = adjust._tone_curve(adjust.DEFAULT | {"exposure": ev, "contrast": contrast}, 256)
+    lit = float(curve[round(min(1.0, top) * 255)]) if curve is not None else top
+    if sh:
+        # What shadows do to a face whose surroundings are about as dark as it is.
+        g = 2.0 ** float(adjust.region_stops(np.array([lit], dtype=np.float32), 0.0, sh)[0])
+        a = _linear(lit)
+        lit = _encoded(a * g / (1.0 + (g - 1.0) * a))
+    if lit >= _FACES_DIM:
+        return 0.0, lit
+    stops = min(_MAX_FACES, math.log2(_linear(_FACE_LIT) / _linear(max(lit, 0.02))) * _PART)
+    stops *= min(1.0, (_FACES_DIM - lit) / (_FACES_DIM - _FACES_FULL))
+    v = round(stops / adjust._FACE_STOPS * 20) / 20
+    return (v if v >= _LEAST_REGION else 0.0), lit
 
 
 def fill_for(top: float, mid: float, size: float = 1.0) -> float:
@@ -93,8 +125,8 @@ def hold_for(fill: float) -> float:
 
 def tone(im: Image.Image, faces: float | None = None, why: dict | None = None,
          top: float | None = None, size: float | None = None) -> dict:
-    """{"exposure", "contrast", "highlights", "shadows"} for a picture that is
-    already white balanced.
+    """{"exposure", "contrast", "highlights", "shadows", "faces"} for a picture
+    that is already white balanced.
 
     `faces` is how bright the faces in it are, when it has any (the middle
     face), and `top` how bright the lightest of them is. The faces are what
@@ -126,7 +158,8 @@ def tone(im: Image.Image, faces: float | None = None, why: dict | None = None,
         ev = min(_MAX_UP, ev)
     elif mid > _BRIGHT and float((lum > 0.97).mean()) > 0.05:
         code = "bright"
-        ev = max(-_MAX_DOWN, math.log2(_linear(0.55) / _linear(mid)) * _PART)
+        a, t = _linear(mid), _linear(0.55)   # along the bend darkening uses, as above
+        ev = max(-_MAX_DOWN, math.log2(t * (1 - a) / (a * (1 - t))) * _PART)
     if faces is not None and ev < 0 and faces < _FACE_BRIGHT:
         ev, code = 0.0, "bright_faces"
     if faces is not None and ev > 0:
@@ -158,7 +191,13 @@ def tone(im: Image.Image, faces: float | None = None, why: dict | None = None,
     if hold < hl:
         why["highlights"] = ("backlit", {"fill": ev})
         hl = hold
-    return {"exposure": ev, "contrast": contrast, "highlights": hl, "shadows": sh}
+    fc = 0.0
+    if top is None:
+        why["faces"] = ("no_faces", {})
+    else:
+        fc, lit = _faces_for(top, ev, contrast, sh)
+        why["faces"] = ("dim" if fc else "lit", {"top": round(top, 3), "face": round(lit, 3)})
+    return {"exposure": ev, "contrast": contrast, "highlights": hl, "shadows": sh, "faces": fc}
 
 
 def _after(rgb: Image.Image, faces: float | None, ev: float, low: float, high: float,
@@ -232,7 +271,8 @@ def angle_why(conn, root: Path, file_id: int) -> tuple[float | None, str]:
 def _tone_of(conn, root: Path, file_id: int, current: dict, why: dict | None = None) -> dict | None:
     """Tone for one kept photo, read from it as it looks with its white balance
     (and the user's warmth and tint) but no tone change yet."""
-    base = current | {"exposure": 0.0, "contrast": 0.0, "highlights": 0.0, "shadows": 0.0, "angle": 0.0}
+    base = current | {"exposure": 0.0, "contrast": 0.0, "highlights": 0.0, "shadows": 0.0, "faces": 0.0,
+                      "angle": 0.0}
     res = fix.render(conn, root, file_id, base, edge=1024)
     if res is None:
         return None
@@ -310,7 +350,7 @@ def _record(conn, file_id: int, why: dict, own: dict, applied: dict, before: dic
 
 
 def suggest(conn, root: Path, file_id: int) -> dict | None:
-    """{"exposure", "contrast", "highlights", "shadows", "angle"} for one kept photo, or None when it
+    """{"exposure", "contrast", "highlights", "shadows", "faces", "angle"} for one kept photo, or None when it
     cannot be read. `angle` is 0 when there is nothing to level by.
 
     Why each value was chosen is kept with the photo; the panel shows it once
@@ -352,7 +392,7 @@ def run(conn, root: Path, progress=None) -> dict:
     Exposure, contrast and highlights are worked out per photo and then
     evened out across each scene (the middle value of its photos), so that
     shots taken together do not come out one brighter than the next. Shadows
-    are each photo's own, for its faces.
+    and the faces' own lift are each photo's own, shared only within a burst.
     Leveling is each photo's own.
 
     A photo that has only a look on it (looks.py) is not the user's own work
@@ -512,10 +552,35 @@ def run(conn, root: Path, progress=None) -> dict:
                     code, facts = found[i]["why"].get("shadows", ("no_faces", {}))
                     found[i]["sh"] = sh
                     found[i]["why"]["shadows"] = (code, facts | {"burst_n": len(burst)})
+        # The faces' own lift: what is still missing once the photo has the
+        # exposure, contrast and shadows it ends up with. Shared within a
+        # burst like shadows, for the same reason.
+        for fid, f in found.items():
+            code, facts = f["why"].get("faces", ("no_faces", {}))
+            if facts.get("top") is not None:
+                f["faces"], lit = _faces_for(facts["top"], f["ev"], contrast, f["sh"])
+                f["why"]["faces"] = ("dim" if f["faces"] else "lit", facts | {"face": round(lit, 3)})
+            f["fc"] = f["faces"]
+        for burst in bursts:
+            # A frame with a face clearly lit is of someone else, or of the
+            # same people in other light: it neither takes nor gives.
+            clear = {i for i in burst if found[i]["why"].get("faces", ("", {}))[1].get("face", 0.0) >= _FACES_CLEAR}
+            faced = [found[i]["faces"] for i in burst if i not in clear
+                     and found[i]["why"].get("faces", ("no_faces",))[0] != "no_faces"]
+            if len(burst) > 1 and faced:
+                fc = round(statistics.median(faced) * 20) / 20
+                fc = fc if fc >= _LEAST_REGION else 0.0
+                for i in burst:
+                    if i in clear:
+                        continue
+                    code, facts = found[i]["why"].get("faces", ("no_faces", {}))
+                    found[i]["fc"] = fc
+                    found[i]["why"]["faces"] = (code, facts | {"burst_n": len(burst)})
         for fid, f in found.items():
             new = adjust.normalise(adjust.normalise(f["before"]) | {
                 "exposure": f["ev"], "contrast": contrast,
-                "highlights": round(f["hl"] * 20) / 20, "shadows": f["sh"], "angle": f["angle"]}
+                "highlights": round(f["hl"] * 20) / 20, "shadows": f["sh"], "faces": f["fc"],
+                "angle": f["angle"]}
                 | look_set.get(fid, {}))
             adjust.save(conn, [fid], new)
             looks.carry_all(look_undo, fid, now.get(fid), new)
