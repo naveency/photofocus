@@ -14,7 +14,7 @@ app in app/ is a window over it, and `photofocus` is its command line.
 
 import os as _os
 
-__version__ = "0.4.20"
+__version__ = "0.4.21"
 
 # The model libraries (OpenCV, MediaPipe) print start-up chatter from native
 # code. It is turned down here, by their own settings and before either is
