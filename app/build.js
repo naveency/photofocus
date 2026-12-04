@@ -210,7 +210,7 @@ async function main() {
   const models = path.join(stage, 'models');
   fs.mkdirSync(models, { recursive: true });
   const cache = process.env.PHOTOFOCUS_MODELS || path.join(os.homedir(), '.cache', 'photofocus-models');
-  const found = fs.existsSync(cache) ? fs.readdirSync(cache).filter((n) => /\.(onnx|task)$/.test(n)) : [];
+  const found = fs.existsSync(cache) ? fs.readdirSync(cache).filter((n) => /\.(onnx|task|tflite)$/.test(n)) : [];
   if (found.length < 4) fail(`the face and pose models were not found in ${cache}. Run  node app/setup.js  first.`);
   for (const n of found) fs.copyFileSync(path.join(cache, n), path.join(models, n));
 
