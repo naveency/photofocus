@@ -292,6 +292,23 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
   background-image: linear-gradient(to right, #fff8 1px, transparent 1px), linear-gradient(to bottom, #fff8 1px, transparent 1px);
   background-size: 12.5% 12.5%; mix-blend-mode: difference; }
 .level-row { display: flex; align-items: center; gap: .6rem; margin-top: .35rem; }
+/* the crop frame: a layer exactly over the picture; the box darkens what it leaves out */
+.crop-layer { position: absolute; overflow: hidden; touch-action: none; }
+.crop-box { position: absolute; border: 1px solid #fff; box-shadow: 0 0 0 9999px #000a; cursor: move;
+  background-image: linear-gradient(to right, transparent 33.2%, #fff7 33.2%, #fff7 33.5%, transparent 33.5%, transparent 66.5%, #fff7 66.5%, #fff7 66.8%, transparent 66.8%),
+    linear-gradient(to bottom, transparent 33.2%, #fff7 33.2%, #fff7 33.5%, transparent 33.5%, transparent 66.5%, #fff7 66.5%, #fff7 66.8%, transparent 66.8%); }
+.crop-handle { position: absolute; width: 14px; height: 14px; background: #fff; border: 1px solid #0008; border-radius: 2px; }
+.crop-handle.nw { left: -7px; top: -7px; cursor: nwse-resize; }
+.crop-handle.ne { right: -7px; top: -7px; cursor: nesw-resize; }
+.crop-handle.se { right: -7px; bottom: -7px; cursor: nwse-resize; }
+.crop-handle.sw { left: -7px; bottom: -7px; cursor: nesw-resize; }
+.crop-handle.n { left: calc(50% - 7px); top: -7px; cursor: ns-resize; }
+.crop-handle.s { left: calc(50% - 7px); bottom: -7px; cursor: ns-resize; }
+.crop-handle.w { left: -7px; top: calc(50% - 7px); cursor: ew-resize; }
+.crop-handle.e { right: -7px; top: calc(50% - 7px); cursor: ew-resize; }
+.crop-tools { margin-top: .5rem; display: flex; flex-direction: column; gap: .4rem; }
+.crop-tools select { font: inherit; padding: .3rem .5rem; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); }
+.toolbar.selbar { margin-bottom: .7rem; }
 .editor-stage .badge.engine-note { top: auto; bottom: 10px; }
 .editor-stage .badge { position: absolute; top: 10px; left: 10px; background: #000a; color: #fff; padding: .15rem .55rem; border-radius: 4px; font-size: 12px; }
 .editor-panel { width: 340px; flex: none; display: flex; flex-direction: column; gap: .8rem; overflow: hidden auto; padding-right: 6px; }

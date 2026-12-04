@@ -122,9 +122,28 @@ installer (about 10 minutes, 324 MB) and publishes the GitHub release that
 installed copies update from. The feature commit comes first, written for the
 owner in plain words (see `git log`); the version commit is made by the script.
 
-## State at hand-off (2026-12-03, version 0.4.20)
+## State at hand-off (2026-12-03, version 0.4.20, with unreleased work on top)
 
-Done in the last sessions, all recorded in PLAN.md with figures:
+Done after 0.4.20 and not committed or released yet (the owner asked for "all
+the photo quality items"; PLAN.md has each with its figures):
+
+- **The Faces lift follows the person's skin**, not an oval on the head: face,
+  neck, arms, hands, marked by a fourth model (`faces.skin`, MediaPipe's
+  selfie multiclass, fetched by setup and bundled by the build). The oval is
+  the fallback. Marked skin is checked against the face it belongs to
+  (colour, light, length of a patch): keep those checks, the model alone took
+  a playground post for an arm.
+- **Flip and Crop** in the editor, **Rotate / Flip / Level for ticked photos**
+  and **Level all** with its undo on the Edit tab (`adjust.FRAME`,
+  `auto.reframe`, `auto.level_all`). Turning, mirroring, cropping and leveling
+  are not tone: such a photo is still auto adjusted, and auto adjust's and
+  the looks' undo records follow the change (`auto._follow`).
+- **Writing copies**: exiftool is kept running (`runtime.exiftool_kept`; never
+  pass it `-q`, that silences the line it waits for), JPEGs are compressed by
+  OpenCV (`fix._save_jpeg`), pictures are worked on as arrays
+  (`adjust.apply_tone_a`, 8 and 16 bits through one path).
+
+Done in the sessions before, all recorded in PLAN.md with figures:
 
 - **Faces** (0.4.20): a slider that brightens the faces of a picture and
   nothing else, set by auto adjust when faces are still in shade after
@@ -168,19 +187,23 @@ Open work, in PLAN.md's order (photo quality first):
    lighter background get an exposure lift of their own, with highlights
    held (2026-12-01, "backlit" in `auto.py`; found on a light-skinned family
    at the riverside). Faces still in shade after that are brightened by
-   themselves (2026-12-03, the Faces slider). Open: the lift covers the head
-   only, not the rest of a person; the figures were set on these shoots
-   only; a local vision model for picking was tried and is no use (PLAN.md).
+   themselves (2026-12-03, the Faces slider), and with the face the rest of
+   the person's bare skin (same day, unreleased). Open: clothes and hair are
+   not lifted; the figures were set on these shoots only; a local vision
+   model for picking was tried and is no use (PLAN.md).
 2. Looks and sync (item 4): done 2026-12-02, released in 0.4.19 (see
    PLAN.md). Looks are kept in the folder, exported and imported as a file;
    "Undo look" goes back 20. The two file dialogs were not clicked by hand.
-3. Straighten and crop leftovers (item 5): whole-folder leveling, rotating
-   several photos from the grid, flipping, cropping by hand.
-4. Face-aware corrections (item 6).
+3. Straighten and crop (item 5): done 2026-12-03, unreleased. Left: a crop
+   is not carried to other photos, and the frame was dragged by made-up
+   pointer events only, never by a real mouse.
+4. Face-aware corrections (item 6): faces and skin are done; what is left is
+   masks for other things (a sky).
 5. Smaller items: C tests in the repo (the scripts in `dev/` are the start),
    F iPhone HDR, H side-by-side compare with zoom, I blank frames grouped as
-   duplicates, J two windows on one folder, O looser matching on request,
-   speed of the camera-JPEG route (two exiftool calls a photo).
+   duplicates, J two windows on one folder, O looser matching on request.
+   Writing copies is now held back by the work on each picture itself
+   (highlights and shadows on 30 megapixels), not by exiftool or by saving.
 6. Shipping gaps: code signing, macOS and Linux never run, Google Photos and
    S3 uploads only ever exercised against stand-in servers, import tested with
    a simulated card only, the README still calls Upload "planned" in its

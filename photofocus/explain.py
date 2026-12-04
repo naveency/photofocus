@@ -496,14 +496,19 @@ def _tone_sentence(topic: str, code: str, f: dict) -> tuple[str, bool]:
         fl = f.get("face")
         if changed:
             return ((f"Faces {slider(v)}: the faces were still in shade ({level(fl)} with the other changes; about "
-                     "40 looks well lit). Only the faces are brightened, so the rest of the picture stays as it is.")
-                    if fl is not None else f"Faces {slider(v)}: the faces are brightened.") + \
+                     "40 looks well lit). Only the people's faces and bare skin are brightened, so the rest of the picture stays as it is.")
+                    if fl is not None else f"Faces {slider(v)}: the people's faces and bare skin are brightened.") + \
                 _scene_words(f, slider(v), slider(f.get("own", 0.0))), True
         if code == "lit" and fl is not None:
             return (f"Faces left alone: the lightest face is lit well enough ({level(fl)})."
                     + _scene_words(f, "0", slider(f.get("own", 0.0)))), False
         return "Faces left alone: no faces were found." + _scene_words(f, "0", slider(f.get("own", 0.0))), False
     if topic == "angle":
+        if code == "kept" and f.get("basis") == "cropped":
+            return ("Leveling left as it was: the photo is cropped, and turning it now would move what the crop "
+                    "holds."), False
+        if code == "kept":
+            return "", False   # leveled before auto adjust: said by what leveled it
         if changed:
             by = {"upright": "the upright lines in it (walls, door frames, posts)",
                   "level": "the lines across it (a horizon, a table edge)",
@@ -640,7 +645,8 @@ _TOPIC_LABEL = {"cross": "Kept or set aside", "exact": "Kept or set aside", "nea
                 "shadows": "Shadows", "faces": "Faces", "angle": "Level"}
 _ADJ_LABEL = {"amount": "White balance correction", "temp": "Warmth", "tint": "Tint", "exposure": "Exposure",
               "contrast": "Contrast", "highlights": "Highlights", "shadows": "Shadows",
-              "faces": "Faces", "saturation": "Saturation", "angle": "Level", "turn": "Rotation"}
+              "faces": "Faces", "saturation": "Saturation", "angle": "Level", "turn": "Rotation",
+              "flip": "Mirror"}
 
 
 def _adj_text(key: str, v: float) -> str:
@@ -653,6 +659,16 @@ def _adj_text(key: str, v: float) -> str:
     if key == "turn":
         return ["", "a quarter turn right", "upside down", "a quarter turn left"][int(v) % 4]
     return slider(v)
+
+
+def crop_sentence(adj: dict) -> str:
+    """'You cropped it: 72 % of the picture is kept (cut 10 % from the left and 20 % from the top).'"""
+    cut = [(adj.get(k, 0.0), side) for k, side in zip(("crop_l", "crop_t", "crop_r", "crop_b"),
+                                                       ("the left", "the top", "the right", "the bottom"))]
+    kept = (1 - cut[0][0] - cut[2][0]) * (1 - cut[1][0] - cut[3][0])
+    parts = [f"{max(1, round(v * 100))} % from {side}" for v, side in cut if v >= 1e-6]
+    listed = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+    return f"You cropped it: {round(kept * 100)} % of the picture is kept (cut {listed})."
 
 
 def look_words(values: dict) -> str:
@@ -791,10 +807,14 @@ def for_file(conn, root: Path | None, file_id: int, live: bool = True) -> dict:
     # What the user set themselves.
     for key, default in adjust.DEFAULT.items():
         v = current.get(key, default)
-        if key in explained or abs(v - default) < 1e-6:
+        if key in explained or key in adjust.CROP or abs(v - default) < 1e-6:
             continue
-        add("you", f"You set {_ADJ_LABEL.get(key, key)} to {_adj_text(key, v)}.", True,
-            [{"do": "set", "key": key, "to": default}], label="By you")
+        text = ("You mirrored it left to right." if key == "flip"
+                else f"You set {_ADJ_LABEL.get(key, key)} to {_adj_text(key, v)}.")
+        add("you", text, True, [{"do": "set", "key": key, "to": default}], label="By you")
+    if adjust.cropped(current):
+        add("you", crop_sentence(current), True, [{"do": "set_many", "to": {k: 0.0 for k in adjust.CROP}}],
+            label="By you")
     return {"items": items, "known": True, "role": role, "by_hand": by_hand}
 
 
@@ -950,13 +970,13 @@ def auto_summary(conn, root: Path | None = None) -> list[dict]:
     groups = [
         ("highlights", lambda f: f["value"] < 0, "had bright windows, walls or lamps brought down", None),
         ("shadows", lambda f: f["value"] > 0, "had faces in shade lifted", None),
-        ("faces", lambda f: f["value"] > 0, "had the faces themselves brightened", None),
+        ("faces", lambda f: f["value"] > 0, "had the people themselves brightened (faces and bare skin)", None),
         ("exposure", lambda f: f["value"] > 0 and f.get("top") is not None,
          "had faces against a lighter background brightened", "had faces against a lighter background brightened"),
         ("exposure", lambda f: f["value"] > 0 and f.get("top") is None, "were brightened", "was brightened"),
         ("exposure", lambda f: f["value"] < 0, "were darkened", "was darkened"),
         ("contrast", lambda f: f["value"] > 0, "were flat and got more contrast", "was flat and got more contrast"),
-        ("angle", lambda f: True, "were turned level", "was turned level"),
+        ("angle", lambda f: f.get("basis") not in ("cropped", "leveled"), "were turned level", "was turned level"),
     ]
     for topic, test, many, one in groups:
         # Highlights held down for a backlit lift are said with the lift.

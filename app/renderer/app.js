@@ -324,18 +324,20 @@ const HELP = [
     'Contrast. When the darkest and brightest parts are less than 65 apart, contrast is added to close the gap, up to +30.',
     'Highlights. When more than 8 in 100 parts of the picture have bright surroundings (above 80: a window, a white wall, a lamp, a screen), they are brought down, more the more of them there is, to -50 at most. Only when the brightest parts reach white: a light picture that never gets there would only turn grey.',
     'Shadows. Lifted only for faces still darker than 40 after the exposure change, up to +50. Dark clothes and dark rooms are left dark.',
-    'Faces. When the lightest face is still darker than 36 after all of that (people in shade in a bright scene, where Shadows does not reach them), the faces themselves are brightened part of the way to 42, by one stop at most (+65; in full from 30 down, less just under 36), and the rest of the picture is left as it is. Every face gets the same lift, so they keep their tones against each other; when one face is well lit already, none is touched.',
+    'Faces. When the lightest face is still darker than 36 after all of that (people in shade in a bright scene, where Shadows does not reach them), the faces themselves are brightened part of the way to 42, by one stop at most (+65; in full from 30 down, less just under 36), and the rest of the picture is left as it is. Every face gets the same lift, so they keep their tones against each other; when one face is well lit already, none is touched. With each face goes the rest of that person\'s bare skin (neck, arms, hands) where it is the colour of the face and in the same shade; clothes and hair are left as they are.',
     'Photos of one scene (one camera, under 90 seconds apart) share the middle value of their own exposure, contrast and highlights, so they match. Shadows and Faces are each photo\'s own, since they are for its faces; only shots within 3 seconds of each other share theirs. One exception to the sharing: a photo is never brightened past what its own faces allow, nor darkened when its faces are not bright, even if the rest of its scene is. The Why panel says when a photo got its scene\'s value rather than its own.',
     'Every value is an ordinary slider in Edit. "Undo" beside a line puts that slider back; "Undo auto adjust" puts back every photo you have not changed since.']],
   ['looks', 'Looks and copied settings', [
     'A look is a set of slider values with a name. It carries only the settings that were ticked when it was saved. Applying it sets those on each photo and leaves the photo\'s other settings alone: a look of warmth and saturation goes over the exposure auto adjust gave each photo.',
-    '"Copy to other photos" in Edit does the same without a name: the ticked settings of one photo go to its scene, to the photos ticked on All photos, or to every kept photo. Leveling and rotation are never part of either; they are each photo\'s own.',
+    '"Copy to other photos" in Edit does the same without a name: the ticked settings of one photo go to its scene, to the ticked photos, or to every kept photo. Leveling, rotation, mirroring and crop are never part of either; they are each photo\'s own.',
     'A photo that has only a look on it is still auto adjusted by "Auto adjust all", and what the look set stays. A setting you move by hand afterwards is yours again.',
     '"Undo" beside the line puts this photo\'s settings back; "Undo look" on the Edit tab puts back every photo the last look or copy changed that you have not changed since. Press it again for the one before: up to 20 looks and copies back, newest first.',
     'Looks are kept with the folder they were made in. To use them on another shoot: "Apply a look", then "Export looks" writes them to a file, and "Import looks" in the other folder reads it. An imported look of a name the folder already has replaces that one.']],
   ['level', 'Leveling', [
     'The angle is read from the long straight lines in the picture: lines that stand (walls, door frames, posts) count most, then lines across it (a horizon, a table edge). When the lines alone do not settle it, the people standing in the picture are asked too. A photo is not turned when the trim would cut into a face near the edge.',
-    'Turns up to 10 degrees either way; under 0.3 degrees is left alone. Turning trims the edges a little.']],
+    'Turns up to 10 degrees either way; under 0.3 degrees is left alone. Turning trims the edges a little.',
+    '"Level" on the Edit tab does this for the ticked photos, or for every kept photo when none is ticked, and changes nothing else about them. A photo that is already leveled, or cropped, is left as it is. "Undo leveling" takes it back.',
+    'Rotate, Flip and Crop are in the editor; Rotate and Flip are also on the Edit tab for the ticked photos. A crop is drawn on the picture as it is once turned and leveled, and goes round with it when it is rotated or mirrored afterwards. None of this touches the original: like everything in Edit it shapes the copy written to _fixed.']],
   ['colour', 'Colour (white balance)', [
     'The colour of the light is judged from the picture: from surfaces that look neutral, and from the scene as a whole.',
     'When the camera was on automatic white balance, its choice is trusted and corrected only 60 % of the way. When it was set to a fixed setting (daylight, tungsten, a temperature), the setting is not trusted. Some cameras also measure the light themselves and store that in the photo whatever the setting was; that measurement is then used. Otherwise the light is judged from the picture, but kept to light the camera\'s own settings cover (tungsten to shade; daylight to shade for a photo taken in bright daylight), so a scene full of one colour, such as dry grass, is not mistaken for coloured light.',
@@ -796,7 +798,7 @@ const STEP_HELP = {
     ['How colour is corrected.', 'White balance is judged for each photo and evened out across photos taken together, so a burst does not come out a different colour in each frame. Corrected photos get _wb at the end of their name.'],
     ['RAW: camera\'s own picture.', 'Uses the full-size picture the camera stores inside every RAW file. Fast, about a second a photo, with the camera\'s colour, noise reduction and lens correction. Right for most shoots.'],
     ['RAW: develop from sensor data.', 'Converts the RAW with RawTherapee in the background. Choose it when photos need a large exposure or colour change, or have blown highlights. About 6 seconds a photo and larger files. It applies to the whole folder.'],
-    ['Edit photos.', 'Opens the Edit tab, where you can change any photo by hand: rotate it, level it, and set white balance amount, warmth, tint, exposure, contrast, highlights, shadows, faces and saturation. "Auto adjust" there sets exposure, contrast, highlights, shadows, faces and leveling for one photo or for all of them, and can be undone.'],
+    ['Edit photos.', 'Opens the Edit tab, where you can change any photo by hand: rotate, mirror, crop and level it, and set white balance amount, warmth, tint, exposure, contrast, highlights, shadows, faces and saturation. "Auto adjust" there sets exposure, contrast, highlights, shadows, faces and leveling for one photo or for all of them, and can be undone.'],
     ['Running it again.', 'Only what changed is rewritten: photos you adjusted, a different RAW choice, or picks you changed. Copies of photos you have since set aside are removed from _fixed.'],
   ],
   6: [
@@ -1837,7 +1839,7 @@ const SLIDERS = [
   ['contrast', 'Contrast', 0.02, (v) => signed(v * 100)],
   ['highlights', 'Highlights (bright areas)', 0.02, (v) => signed(v * 100)],
   ['shadows', 'Shadows (dark areas)', 0.02, (v) => signed(v * 100)],
-  ['faces', 'Faces (brighten faces only)', 0.02, (v) => signed(v * 100)],
+  ['faces', 'Faces (brighten people only)', 0.02, (v) => signed(v * 100)],
   ['saturation', 'Saturation', 0.02, (v) => signed(v * 100)],
   ['angle', 'Level (straighten a tilt)', 0.1, (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}°`],
 ];
@@ -1980,7 +1982,7 @@ async function chooseLook(ids) {
       targets.length ? h('p', { class: 'form-head' }, 'To') : null,
       targets.length ? radioList('look-target', targets.map(([key, label]) => [key, label]), target) : null,
       h('p', { class: 'import-line small-text' }, 'A look sets only the settings listed under its name. Everything else about each photo stays: ' +
-        'the exposure auto adjust gave it, its leveling, its rotation. Nothing is written until you press "Write corrected copies".')),
+        'the exposure auto adjust gave it, its leveling, its rotation and crop. Nothing is written until you press "Write corrected copies".')),
     ok: 'Apply',
   });
   const chosen = S.looks.find((l) => l.id === look.value);
@@ -2019,7 +2021,7 @@ async function saveLook(p, adj, defaults) {
       h('p', { class: 'form-head' }, 'What the look sets'),
       ticks.box,
       h('p', { class: 'import-line small-text' }, 'Ticked to begin with: what is set on this photo other than by auto adjust. A setting left unticked is not part of the look, ' +
-        'so each photo keeps its own (the exposure auto adjust chose for it, for instance). Leveling and rotation are never part of a look.'),
+        'so each photo keeps its own (the exposure auto adjust chose for it, for instance). Leveling, rotation, mirroring and crop are never part of a look.'),
       note),
     ok: 'Save look',
   });
@@ -2048,7 +2050,7 @@ async function syncFrom(p, adj, defaults) {
       h('p', { class: 'form-head' }, 'To'),
       radioList('sync-target', targets.map(([key, label]) => [key, label]), target),
       h('p', { class: 'import-line small-text' }, 'Ticked to begin with: what is set on this photo other than by auto adjust. A setting left unticked is not copied, ' +
-        'so each photo keeps its own. Leveling and rotation are never copied.')),
+        'so each photo keeps its own. Leveling, rotation, mirroring and crop are never copied.')),
     ok: 'Copy',
   });
   if (!ok) return;
@@ -2075,7 +2077,7 @@ async function loadPhotos() {
   try {
     const d = await api(`/api/photos?${query({ root: S.root })}`);
     S.photos = d.photos;
-    S.photoMeta = { defaults: d.defaults, ranges: d.ranges, autoUndoable: d.auto_undoable || 0, lookUndo: d.look_undo || null };
+    S.photoMeta = { defaults: d.defaults, ranges: d.ranges, autoUndoable: d.auto_undoable || 0, lookUndo: d.look_undo || null, levelUndoable: d.level_undoable || 0 };
   } catch (e) { S.photos = []; toast(e.message); }
   if (S.tab === 'colour') render();
 }
@@ -2100,7 +2102,7 @@ function viewColour(view) {
       title: `Auto adjust ${plural(S.photos.length - byHand, 'photo')}?`,
       body: h('div', {},
         h('p', { class: 'import-line' }, 'Each photo gets the exposure and contrast it needs, bright areas such as windows are brought down, ' +
-          'shadows are lifted where faces are in them, faces still in shade are brightened by themselves, and it is turned level where it leans. ' +
+          'shadows are lifted where faces are in them, people still in shade are brightened by themselves (their faces and bare skin), and it is turned level where it leans. ' +
           'Photos taken together get the same exposure and contrast. White balance is automatic already.'),
         h('p', { class: 'import-line' }, (byHand ? `${plural(byHand, 'photo')} you adjusted yourself ${byHand === 1 ? 'is' : 'are'} left alone. ` : '') +
           'Nothing is written until you press "Write corrected copies", and "Undo auto adjust" puts every photo back as it was.')),
@@ -2126,15 +2128,66 @@ function viewColour(view) {
     h('button', { class: 'btn primary', disabled: !S.photos.length || busy(), onclick: () => startJob('fix') },
       busy() && S.job.root === S.root && S.job.action === 'fix' ? 'Writing copies…' : 'Write corrected copies'));
   const grid = h('div', { class: 'grid' });
+  // Ticked photos (the same ticks as on All photos): turn or mirror several at once, or level them.
+  const keptIds = new Set(S.photos.map((p) => p.file_id));
+  const ticked = () => [...S.allSel].filter((id) => keptIds.has(id));
+  const frame = async (how) => {
+    const ids = ticked();
+    if (!ids.length) return;
+    try {
+      await api('/api/frame', { root: S.root, file_ids: ids, how });
+      for (const p of S.photos) if (S.allSel.has(p.file_id)) p.fixed_stale = !!p.fixed;
+      await loadPhotos();
+    } catch (e) { toast(e.message); }
+  };
+  const levelSome = async () => {
+    const ids = ticked();
+    const shownIds = S.editIds ? S.editIds.ids.filter((id) => keptIds.has(id)) : null;
+    const target = ids.length ? ids : shownIds;
+    const n = target ? target.length : S.photos.length;
+    if (await ask({
+      title: `Level ${ids.length ? plural(n, 'ticked photo') : target ? `the ${plural(n, 'photo')} shown` : `all ${plural(n, 'photo')}`}?`,
+      body: h('div', {},
+        h('p', { class: 'import-line' }, 'Each photo that leans is turned level, judged from the straight lines in it (walls, door frames, a horizon) ' +
+          'and the people standing in it. The edges are trimmed a little. Nothing else about the photo changes.'),
+        h('p', { class: 'import-line' }, 'A photo that is already leveled, or cropped, is left as it is; so is one where turning would trim into a face. ' +
+          '"Undo leveling" takes it back.')),
+      ok: 'Level',
+    })) startJob('level', target ? { file_ids: target } : {});
+  };
+  const levelUndoable = S.photoMeta.levelUndoable;
+  const tickCount = h('b', {});
+  const tickBar = h('div', { class: 'toolbar selbar' });
+  const tickSync = () => {
+    const n = ticked().length;
+    tickCount.textContent = n ? `${n} ticked` : 'None ticked';
+    for (const b of tickBar.querySelectorAll('button[data-needs]')) b.disabled = !n || busy();
+    const lv = tickBar.querySelector('button[data-level]');
+    if (lv) lv.textContent = mine('level') ? 'Leveling…' : n ? 'Level' : S.editIds ? 'Level those shown' : 'Level all';
+  };
   // What auto adjust did, while its values are on the photos; a line shows only its photos.
   const did = undoable ? summaryCard('auto', 'What auto adjust did', (l) => { S.editIds = { ids: l.ids, label: l.text }; render(); }) : null;
   const only = S.editIds ? new Set(S.editIds.ids) : null;
   const onlyBar = only ? h('div', { class: 'only-bar' },
     h('span', { class: 'grow' }, h('b', {}, 'Showing only: '), S.editIds.label),
     h('button', { class: 'btn small', onclick: () => { S.editIds = null; render(); } }, 'Show every photo')) : null;
-  view.replaceChildren(...[bar, only ? null : did, onlyBar, grid].filter(Boolean));
   // Indexes into S.photos (the editor steps through all of them), of those shown.
   const order = S.photos.map((_, i) => i).filter((i) => !only || only.has(S.photos[i].file_id));
+  tickBar.append(tickCount,
+    h('button', { class: 'btn small', disabled: !order.length,
+      onclick: () => { for (const i of order) S.allSel.add(S.photos[i].file_id); render(); } }, `Tick all ${order.length} shown`),
+    h('button', { class: 'btn small', 'data-needs': 1, onclick: () => { for (const id of ticked()) S.allSel.delete(id); render(); } }, 'Untick all'),
+    h('button', { class: 'btn small', 'data-needs': 1, title: 'Turn the ticked photos a quarter turn anticlockwise', onclick: () => frame('left') }, '\u27F2 Rotate left'),
+    h('button', { class: 'btn small', 'data-needs': 1, title: 'Turn the ticked photos a quarter turn clockwise', onclick: () => frame('right') }, '\u27F3 Rotate right'),
+    h('button', { class: 'btn small', 'data-needs': 1, title: 'Mirror the ticked photos left to right', onclick: () => frame('flip') }, '\u21C4 Flip'),
+    h('button', { class: 'btn small', 'data-level': 1, disabled: !S.photos.length || busy(),
+      title: 'Turn level the ticked photos that lean, or every kept photo when none is ticked. Nothing else about them changes.',
+      onclick: levelSome }, 'Level all'),
+    ...(levelUndoable ? [h('button', { class: 'btn small', disabled: busy(), title: 'Unturn the photos "Level" turned. Photos you have turned yourself since keep what you set.',
+      onclick: () => startJob('level_undo') }, mine('level_undo') ? 'Undoing…' : `Undo leveling (${levelUndoable})`)] : []),
+    h('span', { class: 'muted small-text grow' }, 'Tick photos to turn or mirror several at once. To crop a photo, open it.'));
+  tickSync();
+  view.replaceChildren(...[bar, S.photos.length ? tickBar : null, only ? null : did, onlyBar, grid].filter(Boolean));
 
   let next = 0, scene = null;
   const sentinel = h('div', {});
@@ -2146,8 +2199,17 @@ function viewColour(view) {
         grid.insertBefore(h('div', { class: 'scene-break' },
           `Scene ${p.scene + 1}${p.capture_time ? ` · ${p.capture_time.replace('T', ' ').slice(0, 16)}` : ''}`), sentinel);
       }
-      grid.insertBefore(h('div', { class: 'shot', title: p.rel_path, onclick: () => { S.editing = i; render(); } },
+      grid.insertBefore(h('div', { class: `shot${S.allSel.has(p.file_id) ? ' ticked' : ''}`, title: p.rel_path, onclick: () => { S.editing = i; render(); } },
         h('img', { loading: 'lazy', alt: '', src: S.asShot ? imgUrl('thumb', p.file_id) : imgUrl('fixed', p.file_id, { edge: 360, a: adjKey(p.adj) }) }),
+        h('input', {
+          type: 'checkbox', class: 'tick', checked: S.allSel.has(p.file_id), title: 'Tick to turn, mirror or level it with others',
+          onclick: (e) => e.stopPropagation(),
+          onchange: (e) => {
+            if (e.target.checked) S.allSel.add(p.file_id); else S.allSel.delete(p.file_id);
+            e.target.closest('.shot').classList.toggle('ticked', e.target.checked);
+            tickSync();
+          },
+        }),
         S.asShot ? h('span', { class: 'tag' }, 'as shot') : p.adj ? h('span', { class: 'tag hand' }, adjTag(p)) : null,
         h('div', { class: 'name' }, p.rel_path.split('/').pop())), sentinel);
     }
@@ -2179,12 +2241,16 @@ function viewEditor(view) {
   const img = h('img', { alt: '' });
   const badge = h('div', { class: 'badge', hidden: true }, 'Original');
   let inFlight = false, queued = false, saveTimer = 0;
+  // While the crop is being drawn the whole picture is shown, with the crop as a frame over it.
+  const CROP = ['crop_l', 'crop_t', 'crop_r', 'crop_b'];
+  let cropping = false;
+  const shownAdj = () => (cropping ? { ...adj, crop_l: 0, crop_t: 0, crop_r: 0, crop_b: 0 } : adj);
 
   const isDefault = () => Object.keys(defaults).every((k) => Math.abs(adj[k] - defaults[k]) < 1e-6);
   const show = () => {
     if (inFlight) { queued = true; return; }
     inFlight = true;
-    const url = imgUrl('fixed', p.file_id, { edge: 1400, adj: JSON.stringify(adj) });
+    const url = imgUrl('fixed', p.file_id, { edge: 1400, adj: JSON.stringify(shownAdj()) });
     const probe = new Image();
     probe.onload = probe.onerror = () => {
       if (S.editing === index) img.src = url;
@@ -2221,7 +2287,7 @@ function viewEditor(view) {
     }
     note.hidden = false;
     note.textContent = 'Developing from sensor data…';
-    const url = imgUrl('fixed', p.file_id, { edge: 1400, adj: JSON.stringify(adj), engine: 1 });
+    const url = imgUrl('fixed', p.file_id, { edge: 1400, adj: JSON.stringify(shownAdj()), engine: 1 });
     const probe = new Image();
     probe.onload = probe.onerror = (e) => {
       developing = false;
@@ -2236,7 +2302,7 @@ function viewEditor(view) {
   const save = (ids) => api('/api/adjust', { root: S.root, file_ids: ids, adj })
     .then((r) => {
       const stored = isDefault() ? null : r.adj;
-      for (const x of S.photos) if (ids.includes(x.file_id)) { x.adj = stored; x.auto = false; x.fixed_stale = !!x.fixed; }
+      for (const x of S.photos) if (ids.includes(x.file_id)) { x.adj = stored; x.auto = !!r.auto; x.fixed_stale = !!x.fixed; }
       if (why && why.isConnected && ids.includes(p.file_id)) why.reload();
     }).catch((e) => toast(e.message));
   const changed = () => {
@@ -2252,12 +2318,171 @@ function viewEditor(view) {
   };
 
   // Rotate: a quarter turn at a time, for a photo on its side or upside down.
+  // Flip: mirrored left to right. Crop: a frame drawn on the picture. The crop
+  // goes round with the picture when it is turned or mirrored afterwards.
   const turnNote = h('span', { class: 'muted small-text' });
-  const turnSync = () => { turnNote.textContent = ['', 'Turned right', 'Turned upside down', 'Turned left'][adj.turn || 0]; };
-  const turn = (by) => { adj.turn = (((adj.turn || 0) + by) % 4 + 4) % 4; turnSync(); changed(); };
-  const rotate = h('div', { class: 'editor-row' },
-    h('button', { class: 'btn', title: 'Turn a quarter turn anticlockwise', onclick: () => turn(-1) }, '\u27F2 Rotate left'),
-    h('button', { class: 'btn', title: 'Turn a quarter turn clockwise', onclick: () => turn(1) }, '\u27F3 Rotate right'),
+  const isCropped = () => CROP.some((k) => adj[k] > 1e-6);
+  const turnSync = () => {
+    const parts = [['', 'turned right', 'turned upside down', 'turned left'][adj.turn || 0],
+      adj.flip >= 0.5 ? 'mirrored' : '',
+      isCropped() ? `cropped to ${Math.round((1 - adj.crop_l - adj.crop_r) * (1 - adj.crop_t - adj.crop_b) * 100)} %` : ''].filter(Boolean).join(', ');
+    turnNote.textContent = parts ? parts[0].toUpperCase() + parts.slice(1) : '';
+  };
+  const turn = (by) => {
+    const cw = by > 0, flipped = adj.flip >= 0.5;   // underneath, a mirrored picture turns the other way
+    adj.turn = (((adj.turn || 0) + (cw !== flipped ? 1 : -1)) % 4 + 4) % 4;
+    const [l, t, r, b] = CROP.map((k) => adj[k]);
+    [adj.crop_l, adj.crop_t, adj.crop_r, adj.crop_b] = cw ? [b, l, t, r] : [t, r, b, l];
+    turnSync(); cropDraw(); changed();
+  };
+  const flip = () => {
+    adj.flip = adj.flip >= 0.5 ? 0 : 1;
+    [adj.crop_l, adj.crop_r] = [adj.crop_r, adj.crop_l];
+    const i = SLIDERS.findIndex(([k]) => k === 'angle');
+    rows[i]._set(-adj.angle);   // what leaned one way leans the other in the mirror
+    turnSync(); cropDraw(); changed();
+  };
+
+  // The crop frame: a layer exactly over the picture, a box in it with handles.
+  const cropBox = h('div', { class: 'crop-box' },
+    ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((d) => h('span', { class: `crop-handle ${d}`, 'data-edge': d })));
+  const cropLayer = h('div', { class: 'crop-layer', hidden: true }, cropBox);
+  let cropRatio = 'free';   // 'free', 'orig', or width:height such as '3:2'
+  const cropPlace = () => {   // put the layer over the picture as it is drawn in its pane
+    const pane = img.parentElement;
+    if (!pane || !img.naturalWidth) return false;
+    const k = Math.min(pane.clientWidth / img.naturalWidth, pane.clientHeight / img.naturalHeight);
+    const w = img.naturalWidth * k, hh = img.naturalHeight * k;
+    Object.assign(cropLayer.style, { left: `${(pane.clientWidth - w) / 2}px`, top: `${(pane.clientHeight - hh) / 2}px`, width: `${w}px`, height: `${hh}px` });
+    return true;
+  };
+  function cropDraw() {
+    if (!cropping) return;
+    cropLayer.hidden = !cropPlace();
+    Object.assign(cropBox.style, { left: `${adj.crop_l * 100}%`, top: `${adj.crop_t * 100}%`, right: `${adj.crop_r * 100}%`, bottom: `${adj.crop_b * 100}%` });
+    turnSync();
+  }
+  img.addEventListener('load', cropDraw);
+  const onResize = () => { if (!img.isConnected) { window.removeEventListener('resize', onResize); return; } cropDraw(); };
+  window.addEventListener('resize', onResize);
+  // width / height the frame must keep, in shares of the picture's sides; 0 when free.
+  const cropShape = () => {
+    if (cropRatio === 'free' || !img.naturalWidth) return 0;
+    const pic = img.naturalWidth / img.naturalHeight;
+    if (cropRatio === 'orig') return 1;
+    const [a, b] = cropRatio.split(':').map(Number);
+    const boxW = (1 - adj.crop_l - adj.crop_r) * img.naturalWidth, boxH = (1 - adj.crop_t - adj.crop_b) * img.naturalHeight;
+    const tall = cropTall === null ? boxH > boxW : cropTall;
+    return (tall ? Math.min(a, b) / Math.max(a, b) : Math.max(a, b) / Math.min(a, b)) / pic;
+  };
+  let cropTall = null;   // null: as the frame is now; else forced by "Turn frame"
+  const LEAST = 0.1;
+  const cropFit = () => {   // bring the frame to the chosen shape, inside what it holds now
+    const s = cropShape();
+    if (!s) return;
+    let w = 1 - adj.crop_l - adj.crop_r, hh = 1 - adj.crop_t - adj.crop_b;
+    const cx = adj.crop_l + w / 2, cy = adj.crop_t + hh / 2;
+    if (w / hh > s) w = hh * s; else hh = w / s;
+    if (cropTall !== null) {   // turned: as large as fits around the same middle
+      const room = Math.min(2 * Math.min(cx, 1 - cx) / w, 2 * Math.min(cy, 1 - cy) / hh);
+      const grow = Math.min(room, Math.sqrt(((1 - adj.crop_l - adj.crop_r) * (1 - adj.crop_t - adj.crop_b)) / (w * hh)));
+      w *= grow; hh *= grow;
+    }
+    adj.crop_l = Math.max(0, cx - w / 2); adj.crop_r = Math.max(0, 1 - cx - w / 2);
+    adj.crop_t = Math.max(0, cy - hh / 2); adj.crop_b = Math.max(0, 1 - cy - hh / 2);
+  };
+  cropLayer.addEventListener('pointerdown', (e) => {
+    const edge = e.target.dataset.edge || (e.target === cropBox ? 'move' : null);
+    if (!edge) return;
+    e.preventDefault();
+    try { cropLayer.setPointerCapture(e.pointerId); } catch (err) { /* no such pointer (a made-up event): the drag still works inside the layer */ }
+    const box = cropLayer.getBoundingClientRect();
+    const start = { x: e.clientX, y: e.clientY, l: adj.crop_l, t: adj.crop_t, r: 1 - adj.crop_r, b: 1 - adj.crop_b };
+    const s = cropShape();
+    const move = (ev) => {
+      const dx = (ev.clientX - start.x) / box.width, dy = (ev.clientY - start.y) / box.height;
+      let { l, t, r, b } = start;
+      if (edge === 'move') {
+        const mx = Math.min(1 - r, Math.max(-l, dx)), my = Math.min(1 - b, Math.max(-t, dy));
+        l += mx; r += mx; t += my; b += my;
+      } else {
+        if (edge.includes('w')) l = Math.min(r - LEAST, Math.max(0, l + dx));
+        if (edge.includes('e')) r = Math.max(l + LEAST, Math.min(1, r + dx));
+        if (edge.includes('n')) t = Math.min(b - LEAST, Math.max(0, t + dy));
+        if (edge.includes('s')) b = Math.max(t + LEAST, Math.min(1, b + dy));
+        if (s) {
+          // Keep the shape: a side handle sets one measure and the other follows
+          // about the middle; a corner keeps its opposite corner where it is.
+          let w = r - l, hh = b - t;
+          if (edge === 'n' || edge === 's') w = hh * s;
+          else if (edge === 'e' || edge === 'w') hh = w / s;
+          else if (w / hh > s) w = hh * s; else hh = w / s;
+          const fx = edge.includes('w') ? start.r : edge.includes('e') ? start.l : null;
+          const fy = edge.includes('n') ? start.b : edge.includes('s') ? start.t : null;
+          const cx = (start.l + start.r) / 2, cy = (start.t + start.b) / 2;
+          // No further than the picture allows from the fixed corner or the middle.
+          const roomW = fx === null ? 2 * Math.min(cx, 1 - cx) : edge.includes('w') ? fx : 1 - fx;
+          const roomH = fy === null ? 2 * Math.min(cy, 1 - cy) : edge.includes('n') ? fy : 1 - fy;
+          const k = Math.min(1, roomW / w, roomH / hh);
+          w *= k; hh *= k;
+          if (fx === null) { l = cx - w / 2; r = cx + w / 2; } else if (edge.includes('w')) { r = fx; l = fx - w; } else { l = fx; r = fx + w; }
+          if (fy === null) { t = cy - hh / 2; b = cy + hh / 2; } else if (edge.includes('n')) { b = fy; t = fy - hh; } else { t = fy; b = fy + hh; }
+        }
+      }
+      adj.crop_l = Math.max(0, l); adj.crop_t = Math.max(0, t); adj.crop_r = Math.max(0, 1 - r); adj.crop_b = Math.max(0, 1 - b);
+      cropDraw();
+    };
+    const up = () => {
+      cropLayer.removeEventListener('pointermove', move);
+      cropLayer.removeEventListener('pointerup', up);
+      cropLayer.removeEventListener('pointercancel', up);
+      for (const k of CROP) adj[k] = Math.round(adj[k] * 10000) / 10000;
+      changed();
+    };
+    cropLayer.addEventListener('pointermove', move);
+    cropLayer.addEventListener('pointerup', up);
+    cropLayer.addEventListener('pointercancel', up);
+  });
+  const cropButton = h('button', { class: 'btn', title: 'Cut the picture down to a frame you draw on it' }, 'Crop');
+  const cropTools = h('div', { class: 'crop-tools', hidden: true },
+    h('div', { class: 'editor-row' },
+      h('select', {
+        title: 'The shape the frame keeps while you drag it',
+        onchange: (e) => { cropRatio = e.target.value; cropTall = null; cropFit(); cropDraw(); changed(); },
+      }, [['free', 'Any shape'], ['orig', 'Shape of the photo'], ['1:1', 'Square'], ['5:4', '5 : 4'], ['4:3', '4 : 3'],
+          ['3:2', '3 : 2'], ['7:5', '7 : 5'], ['16:9', '16 : 9']].map(([value, label]) => h('option', { value }, label))),
+      h('button', { class: 'btn', title: 'Swap the frame between upright and lying', onclick: () => {
+        if (cropRatio === 'free' || cropRatio === 'orig' || cropRatio === '1:1') { toast('Choose a shape with two different sides first, such as 3 : 2.'); return; }
+        const boxW = (1 - adj.crop_l - adj.crop_r) * img.naturalWidth, boxH = (1 - adj.crop_t - adj.crop_b) * img.naturalHeight;
+        cropTall = !(cropTall === null ? boxH > boxW : cropTall);
+        cropFit(); cropDraw(); changed();
+      } }, 'Turn frame'),
+      h('button', { class: 'btn', title: 'Take the crop off: the whole picture again', onclick: () => {
+        for (const k of CROP) adj[k] = 0;
+        cropDraw(); changed();
+      } }, 'Whole picture')),
+    h('div', { class: 'muted small-text' }, 'Drag a corner or a side of the frame, or drag inside it to move it. "Done" shows the picture cropped.'));
+  const cropMode = (on) => {
+    cropping = on;
+    cropButton.textContent = on ? 'Done' : 'Crop';
+    cropButton.classList.toggle('on', on);
+    cropTools.hidden = !on;
+    // The frame goes on once the whole picture is on screen: at once when
+    // that is what is showing, else when it has loaded (img's load, above).
+    cropLayer.hidden = true;
+    stage.classList.toggle('cropping', on);
+    if (on && !isCropped()) cropDraw();
+    turnSync();
+    changed();
+  };
+  cropButton.onclick = () => cropMode(!cropping);
+  const rotate = h('div', {},
+    h('div', { class: 'editor-row' },
+      h('button', { class: 'btn', title: 'Turn a quarter turn anticlockwise', onclick: () => turn(-1) }, '\u27F2 Rotate left'),
+      h('button', { class: 'btn', title: 'Turn a quarter turn clockwise', onclick: () => turn(1) }, '\u27F3 Rotate right'),
+      h('button', { class: 'btn', title: 'Mirror the picture left to right', onclick: flip }, '\u21C4 Flip'),
+      cropButton),
+    cropTools,
     turnNote);
   turnSync();
 
@@ -2323,13 +2548,13 @@ function viewEditor(view) {
   const original = h('img', { alt: '', src: imgUrl('view', p.file_id) });
   const stage = h('div', { class: `editor-stage${S.sideBySide ? ' split' : ''}` },
     S.sideBySide ? h('div', { class: 'pane' }, original, h('div', { class: 'badge' }, 'As shot')) : null,
-    h('div', { class: 'pane' }, img, S.sideBySide ? h('div', { class: 'badge' }, 'Corrected') : badge, note));
+    h('div', { class: 'pane' }, img, cropLayer, S.sideBySide ? h('div', { class: 'badge' }, 'Corrected') : badge, note));
   const split = h('button', {
     class: `btn${S.sideBySide ? ' on' : ''}`, title: 'Show the photo as shot next to the corrected copy',
     onclick: () => { clearTimeout(saveTimer); save([p.file_id]).then(() => { S.sideBySide = !S.sideBySide; render(); }); },
   }, S.sideBySide ? 'Single view' : 'Side by side');
   const compare = h('button', { class: 'btn', hidden: S.sideBySide }, 'Hold to see original');
-  const press = () => { img.src = imgUrl('view', p.file_id); badge.hidden = false; };
+  const press = () => { if (cropping) return; img.src = imgUrl('view', p.file_id); badge.hidden = false; };
   const release = () => { if (!badge.hidden) { badge.hidden = true; show(); } };
   compare.addEventListener('mousedown', press);
   compare.addEventListener('mouseup', release);
@@ -2369,14 +2594,15 @@ function viewEditor(view) {
   };
   why = whyBox(p.file_id, {
     set: (key, value) => {
-      if (key === 'turn') { adj.turn = value; turnSync(); } else {
-        const i = SLIDERS.findIndex(([k]) => k === key);
-        if (i >= 0) rows[i]._set(value);
-      }
+      const i = SLIDERS.findIndex(([k]) => k === key);
+      if (i >= 0) rows[i]._set(value); else adj[key] = value;   // turn, flip
+      turnSync(); cropDraw();
       changed();
     },
     setMany: (values) => {
       SLIDERS.forEach(([k], i) => { if (k in values) rows[i]._set(values[k]); });
+      for (const k of CROP) if (k in values) adj[k] = values[k];
+      turnSync(); cropDraw();
       changed();
     },
     source: setSource,
@@ -2418,7 +2644,8 @@ function viewEditor(view) {
       h('div', { class: 'editor-row' },
         split,
         compare,
-        h('button', { class: 'btn', onclick: () => { rows.forEach((r) => r._reset()); adj.turn = 0; turnSync(); changed(); } }, 'Reset')),
+        h('button', { class: 'btn', title: 'Every slider back to rest, and no turning, mirroring or crop',
+          onclick: () => { rows.forEach((r) => r._reset()); adj.turn = 0; adj.flip = 0; for (const k of CROP) adj[k] = 0; turnSync(); cropDraw(); changed(); } }, 'Reset')),
       lookBox,
       h('div', { class: 'why-fold' }, h('div', { class: 'why-head' }, 'Why it looks like this'), why),
       tiff ? h('div', { class: 'editor-row' }, tiff) : null,

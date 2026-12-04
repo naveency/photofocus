@@ -575,7 +575,8 @@ def api_photos(q, body):
                     "fixed_stale": stale,
                 })
         return {"photos": out, "defaults": adjust.DEFAULT, "ranges": adjust.RANGES,
-                "auto_undoable": len(by_auto), "look_undo": looks.undo_view(conn)}
+                "auto_undoable": len(by_auto), "look_undo": looks.undo_view(conn),
+                "level_undoable": auto.level_undoable(conn)}
     finally:
         conn.close()
 
@@ -629,13 +630,37 @@ def api_all(q, body):
 
 
 def api_adjust(q, body):
-    from photofocus import adjust
+    """Store the editor's adjustment for the given photos. `auto` in the
+    answer: whether the (first) photo is still as auto adjust set it, which it
+    is when only its frame was changed (turned, mirrored, cropped)."""
+    from photofocus import adjust, auto
 
     root = _root(body.get("root"))
     ids = [int(i) for i in body.get("file_ids") or []]
     conn = _connect(root)
     try:
-        return {"adj": adjust.save(conn, ids, body.get("adj"), keep_angle=bool(body.get("keep_angle")))}
+        was = adjust.load(conn)
+        saved = adjust.save(conn, ids, body.get("adj"), keep_angle=bool(body.get("keep_angle")))
+        if not body.get("keep_angle"):
+            for fid in ids:
+                auto.framed(conn, fid, was.get(fid), saved)
+        return {"adj": saved, "auto": bool(ids) and ids[0] in auto.applied(conn)}
+    finally:
+        conn.close()
+
+
+def api_frame(q, body):
+    """Turn the given kept photos a quarter turn left or right, or mirror them
+    (`how`: "left", "right" or "flip"), each on top of what it has."""
+    from photofocus import auto
+
+    root = _root(body.get("root"))
+    _idle()
+    conn = _connect(root)
+    try:
+        return auto.reframe(conn, [int(i) for i in body.get("file_ids") or []], str(body.get("how") or ""))
+    except ValueError as e:
+        raise ApiError(400, str(e)) from e
     finally:
         conn.close()
 
@@ -864,7 +889,7 @@ POST = {"/api/looks/save": api_look_save, "/api/looks/remove": api_look_remove,
         "/api/source": api_source, "/api/destinations/save": api_destination_save, "/api/destinations/remove": api_destination_remove,
         "/api/destinations/test": api_destination_test, "/api/destinations/connect": api_destination_connect,
         "/api/library/add": api_library_add, "/api/library/remove": api_library_remove,
-        "/api/role": api_role, "/api/adjust": api_adjust, "/api/job": api_job_start,
+        "/api/role": api_role, "/api/adjust": api_adjust, "/api/frame": api_frame, "/api/job": api_job_start,
         "/api/option": api_option, "/api/engine/remove": api_engine_remove,
         "/api/job/cancel": api_job_cancel, "/api/across/resolve": api_across_resolve}
 

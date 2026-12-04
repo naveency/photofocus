@@ -270,6 +270,35 @@ def _auto(job: Job, conn, root: Path, opts: dict) -> dict:
     return st
 
 
+def _level(job: Job, conn, root: Path, opts: dict) -> dict:
+    """Level the chosen kept photos, or all of them, and nothing else."""
+    from photofocus import auto, fix, settings
+
+    settings.extract(conn, root, progress=job.begin("Reading camera settings"))
+    ids = opts.get("file_ids")
+    st = auto.level_all(conn, root, [int(i) for i in ids] if ids else None, progress=job.begin("Leveling photos"))
+    fix.forget(root)
+    rest = [f"{st['level']} {'is' if st['level'] == 1 else 'are'} level already" if st["level"] else "",
+            f"{st['nothing']} had nothing clear enough to level by" if st["nothing"] else "",
+            f"{st['faces']} left alone because turning would trim into a face" if st["faces"] else "",
+            f"{st['left']} already leveled or cropped left as {'it is' if st['left'] == 1 else 'they are'}" if st["left"] else "",
+            f"{st['failed']} could not be read" if st["failed"] else ""]
+    job.say(f"{st['levelled']} of {st['photos']} photos turned level"
+            + "".join(f"; {r}" for r in rest if r) + ". The Edit tab says what each was judged by.")
+    return st
+
+
+def _level_undo(job: Job, conn, root: Path, opts: dict) -> dict:
+    from photofocus import auto, fix
+
+    job.begin("Undoing the leveling")
+    st = auto.level_undo(conn)
+    fix.forget(root)
+    job.say(f"{st['restored']} photos unturned again"
+            + (f", {st['kept']} turned by you since left alone" if st["kept"] else ""))
+    return st
+
+
 def _auto_undo(job: Job, conn, root: Path, opts: dict) -> dict:
     from photofocus import auto, fix
 
@@ -398,7 +427,7 @@ def _reset(job: Job, conn, root: Path, opts: dict) -> dict:
 
 
 ACTIONS = {"tiff": _tiff, "scenes": _scenes, "upload": _upload, "reset": _reset, "import": _import, "scan": _scan, "repick": _repick, "apply": _apply, "undo": _undo, "restore": _restore,
-           "fix": _fix, "auto": _auto, "auto_undo": _auto_undo, "clean": _clean, "engine_install": _engine_install, "organise": _organise, "organise_undo": _organise_undo}
+           "fix": _fix, "auto": _auto, "auto_undo": _auto_undo, "level": _level, "level_undo": _level_undo, "clean": _clean, "engine_install": _engine_install, "organise": _organise, "organise_undo": _organise_undo}
 
 _jobs: dict[str, Job] = {}
 _lock = threading.Lock()
@@ -425,7 +454,7 @@ def start(root: Path, action: str, opts: dict | None = None) -> Job:
         _jobs[job.id] = job
 
     def work():
-        from photofocus import db, fix
+        from photofocus import db, fix, runtime
 
         conn = None
         try:
@@ -449,6 +478,7 @@ def start(root: Path, action: str, opts: dict | None = None) -> Job:
             except Exception:  # noqa: BLE001
                 pass
             fix.forget(root)
+            runtime.exiftool_release()   # those kept running while copies were written
             job.stage = "finished"
 
     threading.Thread(target=work, name=f"job-{action}", daemon=True).start()

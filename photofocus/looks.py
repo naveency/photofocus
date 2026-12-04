@@ -200,7 +200,7 @@ def only(conn, now: dict[int, dict] | None = None) -> set[int]:
     out = set()
     for fid, mine in holding(conn, now).items():
         adj = adjust.normalise(now.get(fid))
-        if all(k in mine or k == "turn" or abs(adj[k] - adjust.DEFAULT[k]) < 1e-6 for k in adjust.DEFAULT):
+        if all(k in mine or k in adjust.FRAME or abs(adj[k] - adjust.DEFAULT[k]) < 1e-6 for k in adjust.DEFAULT):
             out.add(fid)
     return out
 

@@ -41,6 +41,7 @@ from photofocus import adjust, db, fix, imaging, level, parallel
 from photofocus.db import DB_DIRNAME
 
 OPTION = "auto_adjust"   # {file_id: {"before": adjustment or null, "applied": adjustment}}
+LEVEL_OPTION = "level_undo"   # {file_id: the angle "Level" gave it}
 
 # Brightening is held back: the camera's meter has already exposed the shot,
 # and a dark middle is as often dark clothes or a dark wall as a dark picture.
@@ -254,7 +255,8 @@ def angle(conn, root: Path, file_id: int) -> float | None:
 
 
 def angle_why(conn, root: Path, file_id: int) -> tuple[float | None, str]:
-    """The leveling suggestion and what it was judged by (level.suggest_why)."""
+    """The leveling suggestion and what it was judged by (level.suggest_why).
+    Judged on the picture turned and mirrored as the user has it."""
     row = conn.execute(
         "SELECT f.id, f.rel_path, f.kind, s.orientation FROM files f "
         "LEFT JOIN settings s ON s.file_id=f.id WHERE f.id=?", (file_id,)).fetchone()
@@ -344,9 +346,25 @@ def _record(conn, file_id: int, why: dict, own: dict, applied: dict, before: dic
         if topic in skip:
             continue
         code, facts = why.get(topic, ("normal", {}))
+        if topic == "angle" and code == "kept" and facts.get("basis") == "leveled":
+            continue   # leveled before this: what is known of that stays
         mine, got = own.get(topic, 0.0), applied.get(topic, 0.0)
         explain.record(conn, file_id, topic, code, **facts, own=mine, value=got, before=before[topic],
                        scene_n=scene_n, from_scene=topic != "angle" and abs(mine - got) > 1e-4)
+
+
+def _angle_for(conn, root: Path, file_id: int, current: dict | None) -> tuple[float, tuple[str, dict]]:
+    """(the angle auto adjust gives a photo, why). A photo that is leveled
+    already (by "Level", or by hand with nothing else set) keeps its angle.
+    So does one the user has cropped: the crop was drawn on the picture as it
+    was leveled then, and turning it now would move what the crop holds."""
+    mine = adjust.normalise(current)
+    if adjust.cropped(mine):
+        return mine["angle"], ("kept", {"basis": "cropped"})
+    if abs(mine["angle"]) >= 1e-6:
+        return mine["angle"], ("kept", {"basis": "leveled"})
+    turn, basis = angle_why(conn, root, file_id)
+    return turn or 0.0, ("tilted" if turn else "none", {"basis": basis})
 
 
 def suggest(conn, root: Path, file_id: int) -> dict | None:
@@ -360,9 +378,8 @@ def suggest(conn, root: Path, file_id: int) -> dict | None:
     found = _tone_of(conn, root, file_id, current, why)
     if found is None:
         return None
-    turn, basis = angle_why(conn, root, file_id)
-    why["angle"] = ("tilted" if turn else "none", {"basis": basis})
-    found = found | {"angle": turn or 0.0}
+    turn, why["angle"] = _angle_for(conn, root, file_id, current)
+    found = found | {"angle": turn}
     _record(conn, file_id, why, found, found, current, 1)
     conn.commit()
     return found
@@ -415,9 +432,10 @@ def run(conn, root: Path, progress=None) -> dict:
             fid = it["id"]
             mine = now.get(fid)
             ours = fid in held and mine is not None and _same(mine, held[fid]["applied"])
-            # Turning a photo the right way up is not an adjustment of its tone:
-            # such a photo is still auto adjusted, and stays turned.
-            only_turned = mine is not None and adjust.is_default(mine | {"turn": 0.0})
+            # Turning a photo the right way up, mirroring, cropping or
+            # leveling it is not an adjustment of its tone: such a photo is
+            # still auto adjusted, and stays as it is framed and leveled.
+            only_turned = mine is not None and adjust.framed_only(adjust.normalise(mine) | {"angle": 0.0})
             if mine is not None and not ours and not only_turned and fid not in look_only:
                 stats["by_hand"] += 1          # the user's own work is left alone
                 n += 1
@@ -446,9 +464,8 @@ def run(conn, root: Path, progress=None) -> dict:
             t = _tone_of(c, root, fid, adjust.normalise(start), why)
             if t is None:
                 return None
-            turn, basis = angle_why(c, root, fid)
-            why["angle"] = ("tilted" if turn else "none", {"basis": basis})
-            return t | {"angle": turn or 0.0, "before": start, "why": why}
+            turn, why["angle"] = _angle_for(c, root, fid, start)
+            return t | {"angle": turn, "before": start, "why": why}
         except Exception:  # noqa: BLE001 - one unreadable photo must not stop the rest
             return None
 
@@ -597,6 +614,201 @@ def run(conn, root: Path, progress=None) -> dict:
     return stats
 
 
+# --- the frame of several photos at once -----------------------------------------
+#
+# Turning, mirroring and leveling from the grid. None of them is a change of
+# tone, so a photo that auto adjust or a look set stays theirs: the records
+# their undos go by follow the change, as if it had been made before them.
+
+def _follow(conn, moves: dict[int, tuple[dict | None, dict]], reshape=None) -> None:
+    """Photos were changed, each from one adjustment to another (`moves`), by
+    something that is not auto adjust or a look: their undo records follow.
+    `reshape`, when given, is what was done to the adjustment (a turn, a
+    mirror), and is done to what auto adjust would put back as well."""
+    from photofocus import looks
+
+    held, stack = _load(conn), looks.undoable(conn)
+    for fid, (old, new) in moves.items():
+        rec = held.get(fid)
+        if rec is not None and _same(old, rec["applied"]):
+            before = adjust.normalise(rec.get("before"))
+            if reshape is not None:
+                before = adjust.normalise(reshape(before))
+            else:
+                o, n = adjust.normalise(old), adjust.normalise(new)
+                before = before | {k: n[k] for k in n if abs(n[k] - o[k]) > 1e-6}
+            held[fid] = {"before": before, "applied": adjust.normalise(new)}
+        looks.carry_all(stack, fid, old, new)
+    db.set_option(conn, OPTION, json.dumps(held) if held else None)
+    looks.keep_undo(conn, stack)
+
+
+def reframe(conn, file_ids: list[int], how: str) -> dict:
+    """Turn the given kept photos a quarter turn ("left", "right") or mirror
+    them ("flip"), each on top of what it has. Returns {"photos": how many}."""
+    from photofocus import explain
+
+    reshape = {"left": lambda a: adjust.quarter(a, False), "right": lambda a: adjust.quarter(a, True),
+               "flip": adjust.mirrored}.get(how)
+    if reshape is None:
+        raise ValueError(f"unknown: {how}")
+    kept = {it["id"] for it in fix._candidates(conn)}
+    now = adjust.load(conn)
+    moves = {}
+    for fid in dict.fromkeys(int(i) for i in file_ids):
+        if fid not in kept:
+            continue
+        old = now.get(fid)
+        new = adjust.normalise(reshape(adjust.normalise(old)))
+        adjust.save(conn, [fid], new)
+        moves[fid] = (old, new)
+    for fid, (old, new) in moves.items():
+        framed(conn, fid, old, new, save=False)
+    _follow(conn, moves, reshape)
+    conn.commit()
+    return {"photos": len(moves)}
+
+
+def framed(conn, file_id: int, old: dict | None, new: dict | None, save: bool = True) -> bool:
+    """One photo's adjustment went from `old` to `new` (in the editor). When
+    all that changed is its frame (turned, mirrored, cropped; a mirrored
+    photo's leveling runs the other way), that is no change of tone: with
+    `save` the undo records of auto adjust and of looks follow, so the photo
+    is still theirs. True when it was such a change."""
+    from photofocus import explain
+
+    o, n = adjust.normalise(old), adjust.normalise(new)
+    flipped = o["flip"] != n["flip"]
+    moved = {k for k in n if abs(n[k] - o[k]) > 1e-6}
+    if not moved or not moved <= set(adjust.FRAME) | ({"angle"} if flipped else set()):
+        return False
+    if "angle" in moved and abs(n["angle"] + o["angle"]) > 1e-6:
+        return False
+    if flipped and abs(n["angle"]) >= 1e-6:
+        # Leveled the other way round now; why it was leveled still holds.
+        code, facts = explain._load(conn, file_id).get("angle", ("", {}))
+        if code and abs(facts.get("value", 0.0) + n["angle"]) <= 1e-4:
+            explain.record(conn, file_id, "angle", code, **(facts | {"value": n["angle"], "own": n["angle"]}))
+    if save:
+        def reshape(before):
+            return before | {k: n[k] for k in adjust.FRAME} | ({"angle": -before["angle"]} if flipped else {})
+        _follow(conn, {file_id: (old, n)}, reshape)
+        conn.commit()
+    return True
+
+
+def level_all(conn, root: Path, file_ids: list[int] | None = None, progress=None) -> dict:
+    """Level the given kept photos, or every kept photo: each one that is not
+    turned yet gets the angle level.py suggests for it, and nothing else about
+    it changes. A photo already leveled (by hand, or by auto adjust) and a
+    cropped one are left as they are. `level_undo` takes it back."""
+    from photofocus import explain
+
+    wanted = None if file_ids is None else {int(i) for i in file_ids}
+    ids = [it["id"] for it in fix._candidates(conn) if wanted is None or it["id"] in wanted]
+    now = adjust.load(conn)
+    stats = {"photos": len(ids), "levelled": 0, "level": 0, "nothing": 0, "faces": 0, "left": 0, "failed": 0}
+    todo = []
+    for fid in ids:
+        mine = adjust.normalise(now.get(fid))
+        if abs(mine["angle"]) >= 1e-6 or adjust.cropped(mine):
+            stats["left"] += 1
+        else:
+            todo.append(fid)
+    n = len(ids) - len(todo)
+    if progress:
+        progress(n, len(ids))
+    local, opened, lock = threading.local(), [], threading.Lock()
+
+    def work(fid):
+        try:
+            c = getattr(local, "conn", None)
+            if c is None:
+                c = local.conn = db.connect(root, handed_over=True)
+                with lock:
+                    opened.append(c)
+            return angle_why(c, root, fid)
+        except Exception:  # noqa: BLE001 - one unreadable photo must not stop the rest
+            return None
+
+    found: dict[int, tuple[float | None, str]] = {}
+
+    def done(fid, res):
+        nonlocal n
+        if res is None:
+            stats["failed"] += 1
+        else:
+            found[fid] = res
+        n += 1
+        if progress:
+            progress(n, len(ids))
+
+    try:
+        parallel.for_each(work, todo, done, limit=_AT_ONCE)
+    finally:
+        for c in opened:
+            c.close()
+    try:
+        undo = {int(k): v for k, v in json.loads(db.get_option(conn, LEVEL_OPTION) or "{}").items()}
+    except ValueError:
+        undo = {}
+    moves = {}
+    for fid, (angle, basis) in found.items():
+        if not angle:
+            stats["level" if basis == "level_already" else "faces" if basis == "faces" else "nothing"] += 1
+            continue
+        old = now.get(fid)
+        new = adjust.normalise(adjust.normalise(old) | {"angle": angle})
+        adjust.save(conn, [fid], new)
+        explain.record(conn, fid, "angle", "tilted", basis=basis, own=new["angle"], value=new["angle"], before=0.0,
+                       scene_n=1, from_scene=False)
+        moves[fid] = (old, new)
+        undo[fid] = new["angle"]
+        stats["levelled"] += 1
+    _follow(conn, moves)
+    db.set_option(conn, LEVEL_OPTION, json.dumps(undo) if undo else None)
+    conn.commit()
+    return stats
+
+
+def level_undoable(conn) -> int:
+    """How many photos still have the angle "Level" gave them."""
+    try:
+        undo = {int(k): v for k, v in json.loads(db.get_option(conn, LEVEL_OPTION) or "{}").items()}
+    except ValueError:
+        return 0
+    now = adjust.load(conn)
+    return sum(1 for fid, angle in undo.items() if fid in now and abs(adjust.normalise(now[fid])["angle"] - angle) <= 1e-4)
+
+
+def level_undo(conn) -> dict:
+    """Take back what "Level" turned: each photo that still has that angle is
+    unturned again. One turned by hand since keeps what it was given."""
+    from photofocus import explain
+
+    try:
+        undo = {int(k): v for k, v in json.loads(db.get_option(conn, LEVEL_OPTION) or "{}").items()}
+    except ValueError:
+        undo = {}
+    now = adjust.load(conn)
+    stats = {"restored": 0, "kept": 0}
+    moves = {}
+    for fid, angle in undo.items():
+        mine = adjust.normalise(now.get(fid))
+        if fid in now and abs(mine["angle"] - angle) <= 1e-4:
+            new = mine | {"angle": 0.0}
+            adjust.save(conn, [fid], new)
+            moves[fid] = (now[fid], new)
+            stats["restored"] += 1
+        else:
+            stats["kept"] += 1
+    explain.forget(conn, ["angle"], list(moves))
+    _follow(conn, moves)
+    db.set_option(conn, LEVEL_OPTION, None)
+    conn.commit()
+    return stats
+
+
 def undo(conn) -> dict:
     """Put back the adjustment each auto-adjusted photo had before. A photo the
     user has changed since keeps what they set."""
@@ -613,8 +825,14 @@ def undo(conn) -> dict:
         elif fid in now:
             stats["kept"] += 1
     # What auto adjust decided no longer holds; a photo changed by hand since
-    # is explained by its own values.
-    explain.forget(conn, explain.TONE)
+    # is explained by its own values. (What "Level" turned keeps its reason.)
+    try:
+        levelled = [int(k) for k in json.loads(db.get_option(conn, LEVEL_OPTION) or "{}")]
+    except ValueError:
+        levelled = []
+    explain.forget(conn, [t for t in explain.TONE if t != "angle"])
+    rest = [r[0] for r in conn.execute("SELECT DISTINCT file_id FROM reasons WHERE topic='angle'")]
+    explain.forget(conn, ["angle"], [fid for fid in rest if fid not in set(levelled)])
     conn.commit()
     db.set_option(conn, OPTION, None)
     looks.keep_undo(conn, look_undo)

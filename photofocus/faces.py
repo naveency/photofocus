@@ -36,6 +36,10 @@ _MODELS = {
     "pose_landmarker_full.task":
         "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/"
         "float16/1/pose_landmarker_full.task",
+    # Marks the skin, hair and clothes of a person: for brightening people in shade (adjust.py).
+    "selfie_multiclass_256x256.tflite":
+        "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/"
+        "float32/latest/selfie_multiclass_256x256.tflite",
 }
 
 
@@ -278,3 +282,46 @@ def main_boxes(rgb: np.ndarray) -> list[tuple[float, float, float, float]]:
         return []
     biggest = max(b[2] for b in boxes)
     return [tuple(b[:4]) for b in boxes if b[2] >= _BACKGROUND_RATIO * biggest]
+
+
+# --- the skin of a person ---------------------------------------------------------
+#
+# A model that marks, for a picture of a person, what is skin, hair, clothes
+# and background (MediaPipe's "selfie multiclass", 16 MB, 0.1 s a person). It
+# is lent out like the finders above.
+_markers: list = []
+_markers_lock = threading.Lock()
+_marker_load = threading.Lock()
+
+
+def _marker():
+    import mediapipe as mp  # noqa: F401
+    from mediapipe.tasks import python as mpp
+    from mediapipe.tasks.python import vision
+
+    with _QuietStderr():
+        return vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
+            base_options=mpp.BaseOptions(model_asset_path=_model_path("selfie_multiclass_256x256.tflite")),
+            output_confidence_masks=True, output_category_mask=False))
+
+
+def skin(rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(skin, person) for an upright 8-bit RGB picture of a person or a few:
+    how sure the model is, 0 .. 1, that each point is bare skin (face, neck,
+    arms, hands), and that it is part of a person at all. Both are small
+    pictures (256 x 256) to be stretched over the one given."""
+    import mediapipe as mp
+
+    with _markers_lock:
+        marker = _markers.pop() if _markers else None
+    if marker is None:
+        with _marker_load:
+            marker = _marker()
+    try:
+        res = marker.segment(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb)))
+        # background, hair, body skin, face skin, clothes, other things worn or held
+        m = [np.asarray(c.numpy_view()).squeeze().astype(np.float32) for c in res.confidence_masks]
+    finally:
+        with _markers_lock:
+            _markers.append(marker)
+    return np.clip(m[2] + m[3], 0.0, 1.0), np.clip(1.0 - m[0], 0.0, 1.0)

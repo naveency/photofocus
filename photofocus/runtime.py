@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 _TOOL_NAMES = ("exiftool.exe", "ffmpeg.exe", "exiftool", "ffmpeg")
@@ -66,6 +67,91 @@ def exiftool(args: list[str], text: bool = False, timeout: float = 600):
             os.unlink(name)
         except OSError:
             pass
+
+
+# --- exiftool kept running -----------------------------------------------------
+#
+# Starting exiftool costs more than the work when it is asked for one file at a
+# time, as writing a copy does (the camera's JPEG out of a RAW, then the date
+# and camera details onto the copy): measured on 32 MP CR3 files, copying the
+# tags took 0.65 s with a start each time and 0.24 s without. So for that work
+# a few are started once and kept (exiftool's -stay_open), each lent to one
+# call at a time. A kept one ends by itself when its input closes, which also
+# happens when this process ends in any way.
+
+_kept: list = []
+_kept_lock = threading.Lock()
+_kept_n = 0
+
+
+class _Kept:
+    def __init__(self):
+        global _kept_n
+        self.p = subprocess.Popen(["exiftool", "-stay_open", "True", "-@", "-"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        with _kept_lock:
+            _kept_n += 1
+            self.mark = b"{ready%d}" % (770000 + _kept_n)   # a number of its own: never taken for a picture's bytes
+
+    def ask(self, args: list[str], timeout: float) -> bytes:
+        number = self.mark[6:-1].decode()
+        text = "\n".join(["-charset", "filename=utf8", *(str(a) for a in args), f"-execute{number}"]) + "\n"
+        timer = threading.Timer(timeout, self.p.kill)   # the read below then ends
+        timer.start()
+        try:
+            self.p.stdin.write(text.encode("utf-8"))
+            self.p.stdin.flush()
+            parts, tail = [], b""
+            while True:
+                chunk = self.p.stdout.read1(1 << 20)
+                if not chunk:
+                    raise RuntimeError("exiftool stopped")
+                parts.append(chunk)
+                tail = (tail + chunk)[-64:]
+                end = tail.rstrip(b"\r\n")
+                if end.endswith(self.mark) and len(end) < len(tail):
+                    data = b"".join(parts)
+                    return data[:data.rfind(self.mark)]
+        finally:
+            timer.cancel()
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+            self.p.wait(5)
+        except Exception:  # noqa: BLE001
+            self.p.kill()
+
+
+def exiftool_kept(args: list[str], timeout: float = 40) -> bytes:
+    """Run exiftool with the given arguments on one that is kept running, and
+    return what it printed. For work done a file at a time; `exiftool` starts
+    a fresh one and is as good for many files in one call. Do not pass -q: it
+    also silences the line that says the work is done. One that has not
+    answered in `timeout` seconds (a file's work takes under one) is ended and
+    the work done once more by a fresh one."""
+    with _kept_lock:
+        one = _kept.pop() if _kept else None
+    try:
+        if one is None:
+            one = _Kept()
+        out = one.ask(args, timeout)
+    except Exception:  # noqa: BLE001 - it would not start, stopped or took too long: once more, the plain way
+        if one is not None:
+            one.close()
+        return exiftool(args, timeout=timeout).stdout
+    with _kept_lock:
+        _kept.append(one)
+    return out
+
+
+def exiftool_release() -> None:
+    """End the exiftools kept running (after a batch of work; more are started
+    when next needed)."""
+    with _kept_lock:
+        mine, _kept[:] = list(_kept), []
+    for one in mine:
+        one.close()
 
 
 def setup(gui: bool = False) -> None:

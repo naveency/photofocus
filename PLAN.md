@@ -425,8 +425,9 @@ its per-photo hand work. Items 1-6 are that plan, in order (noted 2026-11-28).
       behind the buttons), a file from a second real folder (the same
       folder's file was read back), a folder of thousands at the limit of
       records.
-- [ ] **5. Auto straighten and crop.** Detect the horizon and level it. *Covers
-      the earlier "straighten" item.*
+- [x] **5. Auto straighten and crop.** Detect the horizon and level it. *Covers
+      the earlier "straighten" item.* Done 2026-12-03 with the leftovers below
+      (several at once, flipping, cropping by hand, leveling a folder).
       Rotate (2026-11-29, asked by the user, with the Colour tab renamed
       Edit since it is no longer colour only; the tab is still `colour` in
       the code). "Rotate left / right" in the editor turns the copy a quarter
@@ -436,9 +437,78 @@ its per-photo hand work. Items 1-6 are that plan, in order (noted 2026-11-28).
       turned. Run in the app on three CR3: turned, auto adjusted, written
       (4640 x 6960 from 6960 x 4640). Not done: turning several photos at
       once from the grid, flipping, cropping by hand.
+      The leftovers, 2026-12-03 (asked by the user: "do all the photo quality
+      items"; not released yet).
+      *Flip and crop* are new settings of a photo (`adjust.py`: `flip`, and
+      `crop_l`, `crop_t`, `crop_r`, `crop_b`, each a share of the picture cut
+      from that side). The order is fixed: turn, mirror, level, crop, then
+      tone. Like the turn and the angle they are each photo's own, never part
+      of a look or a sync. In the editor: "Flip" beside the Rotate buttons,
+      and "Crop", which shows the whole picture with a frame over it: drag a
+      corner, a side, or the inside; a shape can be held (the photo's own,
+      square, 5:4, 4:3, 3:2, 7:5, 16:9) and "Turn frame" swaps upright and
+      lying; "Whole picture" takes the crop off; "Done" shows it cropped. A
+      crop goes round with the picture when it is rotated or mirrored
+      afterwards, and a mirrored picture's leveling runs the other way
+      (`adjust.quarter`, `adjust.mirrored`; the page does the same sums). The
+      Why panel says "You mirrored it left to right." and "You cropped it:
+      20 % of the picture is kept (cut 47 % from the left, ...)", each with
+      its Undo.
+      *Several at once.* The Edit grid has the ticks of All photos (the same
+      ticks) and a bar: Rotate left, Rotate right, Flip for the ticked photos
+      (`/api/frame`, `auto.reframe`), and Level.
+      *Leveling a folder.* "Level" turns level the ticked photos that lean,
+      or every kept photo when none is ticked ("Level all"), and changes
+      nothing else about them (job `level`, `auto.level_all`). A photo
+      already leveled, or cropped, is left as it is. "Undo leveling" unturns
+      those that still have the angle it gave.
+      *None of this is tone.* A photo that is only turned, mirrored, cropped
+      or leveled is still auto adjusted, and keeps its frame and its angle
+      (a cropped photo keeps its angle in any case: the crop was drawn on the
+      picture as leveled then). The first build missed this: after "Level
+      all", auto adjust said "4 you had adjusted yourself left alone". And
+      the undo records of auto adjust and of looks follow such a change
+      (`auto._follow`, `auto.framed`), from the grid or the editor: a photo
+      auto adjusted and then cropped is still "auto", and both undos work.
+      *Through the app* on the 16 (`dev/frame_steps.py`, 73 steps, from no
+      index): 3 photos ticked, rotated right (turn 1), left (nothing set
+      again), flipped and back; "Level all": 4 of 16 turned (3.3, -1.1, -1.5,
+      -0.5 degrees; 12 had nothing clear enough), 1.5 s; "Undo leveling (4)":
+      0 turned; "Level all" again; "Auto adjust all": 7 of 16 adjusted, 9
+      needed nothing, none "left alone", both undo buttons shown; in the
+      editor on 7C2A1343: Flip ("Mirrored"), Crop, the frame dragged by a
+      corner and a side, 3:2 held while dragged (width to height 1.500),
+      "Turn frame" (0.667), moved, and dragged far past the edge (stops at
+      it); Done: the picture shown 514 x 770; the crop's Undo in the Why
+      panel; a square crop (512 x 512); Rotate right and left with the crop
+      on; auto adjust again leaves frame and "auto" as they were; copies: 16
+      written in 23 s (3 by RawTherapee), nothing left to write, index sound.
+      The written copy of the cropped photo is 2546 x 2549 with the camera
+      and date in it; the leveled ones are trimmed (6416 x 4276 from 6960 x
+      4640 at 3.3 degrees). Screenshots looked at (the tick bar, the frame
+      with its handles and thirds, the cropped picture).
+      Checks without photos (`dev/adjust_check.py`): a quarter turn or a
+      mirror of an adjustment gives exactly the picture turned or mirrored,
+      crop included, four turns give the start again; 27 checks pass.
+      Found on the way: *a JPEG that lies on its side by its EXIF was
+      adjusted as it lies*. For such a file (a camera's upright JPEG; krc has
+      them) the Faces lift looked for faces sideways and found none in the
+      written copy, though the preview showed it. Written copies of JPEGs are
+      now made upright first (`fix._correct_image`), which a crop needs in
+      any case. Checked on a made-up file only.
+      Not done, not tried: the frame dragged with a real mouse or a touch
+      screen (made-up pointer events only); a crop given to several photos;
+      the square is square to within 3 pixels of 2500 (the frame is drawn on
+      a 1400-pixel picture); typing a size; a crop is not shown on the level
+      grid; "Level" on a folder of hundreds (16 here); arrow keys while the
+      frame is up still go to the next photo.
 - [ ] **6. Face-aware corrections.** Expose for faces and protect skin tones when
       correcting white balance (faces are already detected); subject and sky
       masks from a local model later.
+      (State 2026-12-03: exposing for faces, skin and white balance, the
+      magenta faces on Fluorescent, and a mask of each person's skin are all
+      done, see below. What is left of this item is masks for other things: a
+      sky, a whole subject.)
       Exposing for faces is done under item 3 (exposure and shadows judged on
       faces). Skin and white balance done 2026-12-01 (asked by the user; the
       owner agreed beforehand: main faces only, skin only holds a correction
@@ -635,6 +705,72 @@ its per-photo hand work. Items 1-6 are that plan, in order (noted 2026-11-28).
       exposure below 0 are not redone, though they would now come out
       lighter in the whites; the figures (0.36, 0.30, one stop, 0.45) are
       set on these four shoots.
+- [x] **The lift follows the person's skin, not an oval on the head**
+      (2026-12-03, the first limit above; not released yet). With the face
+      goes the rest of that person's bare skin: neck, arms, hands, feet. A
+      fourth model marks it (`faces.skin`: MediaPipe's "selfie multiclass",
+      16 MB, fetched by setup like the others and bundled by the build). For
+      each main face the part of the picture where the rest of the person can
+      be (3.5 face widths to each side, 1.5 face heights above, 8 below) is
+      given to it; of what it marks as a person only the part joined to the
+      face is taken, and of that the skin. Clothes and hair are left: dark
+      clothes are meant to stay dark. The middle of the face is lifted in any
+      case (eyes, glasses, lips are not "skin"). Where the model cannot be
+      used, or sees no skin at a face, that face gets its oval as before.
+      Tried first, on three photos side by side: skin alone, and skin with
+      four tenths of the lift on the rest of the person. Skin alone was kept.
+      *The model is wrong sometimes*, so what it marks is checked against the
+      face it belongs to (`adjust._skin_of`): near the face's own colour
+      (within 14 in CIELAB a, b; nothing beyond 28), not in better light than
+      the face (an arm in the sun beside a face in shade needs no lift:
+      nothing when 0.25 lighter), and no patch longer than 6 face heights.
+      Each was added for something seen: riverside 7C2A1577, a child on
+      monkey bars, had a post beside him lifted as "skin" (3.7 % of the
+      picture lifted, 1.7 % with the oval); the colour check did not help,
+      the post is brown and so is he; the length check did (1.3 %). Nothing
+      here asks what colour skin should be: the face says what this person's
+      is.
+      *Measured* on hard-linked copies of Thanksgiving and riverside, scanned
+      and auto adjusted from a script, every photo given Faces (7 and 33, as
+      for 0.4.20) rendered at 1600 px without the lift, with the released
+      code and with this. The faces themselves come out as before: of 56
+      faces read (up to four a photo), every one within 0.01 of the released lift (the first build lost
+      0.02 to 0.03, the edge fit being too wide for a mask this close; the
+      fit is now a quarter of a face wide where skin is marked). Area lifted
+      by more than 0.02: smaller in 23 photos (less background beside a
+      head: 7C2A1712 5.0 % to 2.3 %, 7C2A1283 12.6 % to 9.2 %), larger in 3
+      (arms and hands in view), the same in 14 (7 of them with no face found
+      at this size, so nothing lifted either way). Sheets of all 40 with the two lifts marked,
+      and close-ups of four, looked at: arms, hands and ankles come up with
+      the face, the glow the oval left on a path beside a cheek is gone, no
+      edge or halo seen at that size.
+      Auto adjust's own figures are untouched (it still judges by the face):
+      the 18-photo run gives the same values as for 0.4.20 (7C2A1283 +65,
+      179A1265 +50).
+      Cost on a 32 MP picture: about 0.1 s a face on top of the oval's (one
+      face 0.53 s for Faces alone against 0.41 s for Shadows alone; five
+      faces 0.96 s); the six largest faces of a picture are looked at, the
+      rest get ovals.
+      *Through the app* (`dev/faces_steps.py`) on the 16 and the two that get
+      the lift, from no index: scan 4.7 s, automatic RAW source, "Auto adjust
+      all" 2.2 s (12 of 18; the summary says "2 had the people themselves
+      brightened (faces and bare skin)"), the editor on 7C2A1283 (the slider
+      "Faces (brighten people only)" at +65, the Why line ending "Only the
+      people's faces and bare skin are brightened, so the rest of the picture
+      stays as it is."), 18 copies written (5 by RawTherapee), nothing left
+      to write, index sound. (The script's own step that moves the slider by
+      hand looked for the old label and did nothing in that run; it is
+      corrected, not run again.)
+      Limits and not tried: clothes and hair stay as dark as they were; a
+      person whose face is not found gets nothing; skin joined to the face
+      but belonging to someone else (two people cheek to cheek) is lifted
+      with it; a second person's skin in shade is lifted only if their own
+      face is a main face; the three checks' figures are set on these 40
+      photos; with no model (never the case once set up) the ovals come back
+      silently; the preview and the copy each look for skin again, so they
+      could differ at an edge, not looked for; full-size copies with the new
+      lift were written but not looked at one by one; very light skin in
+      shade beyond the one family.
 - [x] **The index could be written into by OpenCV** (found and fixed
       2026-12-03, version 0.4.20). After the second run above a scratch
       index failed SQLite's check; page 9 of the file began with OpenCV's
@@ -991,8 +1127,57 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
         (`app/resources/installer.nsh`, skipped during an update; the installer
         builds with it, but an uninstall was not run). A folder set to the
         engine uses the camera's JPEG again once it is gone.
-      - [ ] *Speed.* Two exiftool calls per photo make the camera route slower
+      - [x] *Speed.* Two exiftool calls per photo make the camera route slower
         than it needs to be (about 1.2 s a photo).
+        Done 2026-12-03 (not released yet). Measured first, on 32 MP CR3
+        files, one at a time: taking the camera's JPEG out 0.34 to 0.57 s,
+        copying the tags 0.62 to 0.75 s, exiftool starting 0.15 s. *Kept
+        running* (`runtime.exiftool_kept`, exiftool's -stay_open, one lent to
+        each call, ended with the job): tags 0.24 s, the JPEG 0.24 to 0.36 s,
+        the files written the same to the byte. (-q must not be passed to
+        it: it silences the line the reader waits for, which hung the first
+        try. A kept one ends by itself when its input closes, also when the
+        app is killed: tried.)
+        That alone left the whole job hardly quicker on 16 photos, so where
+        the time goes was measured (111 photos of Thanksgiving, camera
+        route): 66 s with 21 workers and 66 s with 6. Three more things
+        found and changed:
+        (1) Pillow holds Python's lock while it compresses a JPEG, so copies
+        were saved one at a time whatever the number of cores: 8 saves at
+        once took 0.80 s, 0.23 s with OpenCV doing it (`fix._save_jpeg`:
+        same quality and colour detail, same size to the kilobyte, same
+        error against the picture; EXIF block and colour profile put in by
+        hand for ordinary JPEGs). Its colour control and its lookups did the
+        same: now OpenCV's (`adjust.apply_tone_a`, one path for 8 and 16
+        bits; highlights and shadows give the same bytes as before and take
+        0.41 s alone against 0.82 s).
+        (2) Leveling a 30 MP picture took 2.07 s in Pillow: 0.1 s in OpenCV,
+        which the 16-bit route used already.
+        (3) Not Python's lock in the end: the same work in 10 separate
+        processes reaches 2.5 photos a second, threads 1.9. Highlights and
+        shadows on 30 megapixels use several cores for one photo already, so
+        the processor is what is left.
+        *After*, the released code and this run in turn on the same scanned
+        folder (`dev/copies_bench.py`), 111 photos: 90 s against 66 s; five
+        more runs of this 60 to 65 s; an earlier pair 88 and 98 s against 60
+        and 73 s. Peak memory 12 GB against 10 GB. On the 18 with 5
+        conversions by RawTherapee: 64 and 68 s against 62 and 63 s, the
+        conversions being most of it. This machine's speed varies by a
+        third from run to run (other programs were running), so only runs
+        taken in turn are compared. The copies are not the same bytes as the
+        released code's (another compressor); two runs of this give the same
+        bytes.
+        *One run of 314 s*, unexplained: the third of a series, nothing else
+        of mine running, Python at 8.9 GB, all 21 exiftools alive, 79 of 111
+        written when looked at; it ended by itself. 314 is 70 plus two waits
+        of 120 s, the time a kept exiftool was given before being ended and
+        the work redone by a fresh one. Ten runs since were clean, five of
+        them with a stack dump armed. The wait is now 40 s. If the app is
+        ever seen to stall while writing copies, look here first.
+        Not tried: a hard disk; a machine with few cores (the gain from
+        saving outside the lock should be smaller there); macOS and Linux;
+        a JPEG with an EXIF block over 64 KB (it is then left out, where
+        Pillow refused to save).
 - [ ] **F. iPhone HDR.** Corrected copies of HEIC photos are written as JPEG,
       which probably drops the HDR gain map (unverified). If so: copy untouched
       HEICs as they are, or write HEIC back out.

@@ -187,7 +187,8 @@ async function runShots() {
   for (const step of steps) {
     try {
       if (step.js) {
-        const r = await win.webContents.executeJavaScript(step.js, true);
+        const r = await Promise.race([win.webContents.executeJavaScript(step.js, true),
+          new Promise((_, no) => setTimeout(() => no(new Error('the page did not answer in 10 minutes')), 600000))]);
         if (r !== undefined) console.log(`[${step.name}]`, JSON.stringify(r));
       }
     } catch (e) {
@@ -198,7 +199,9 @@ async function runShots() {
       // Capturing fails while the screen is locked or off (UnknownVizError):
       // say so and go on, so the steps still run and print their results.
       try {
-        const image = await win.webContents.capturePage();
+        // ... or never answers (seen once, with the window covered): give it 15 seconds.
+        const image = await Promise.race([win.webContents.capturePage(),
+          new Promise((_, no) => setTimeout(() => no(new Error('the capture did not answer')), 15000))]);
         fs.writeFileSync(path.join(dir, `${step.name}.png`), image.toPNG());
       } catch (e) {
         console.log(`[${step.name}] no screenshot: ${e.message}`);

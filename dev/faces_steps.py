@@ -62,7 +62,7 @@ steps = [
     {"name": "sliders", "js": sliders, "wait": 100},
     {"name": "why", "js": why, "wait": 100},
     {"name": "07-by-hand-before", "js": open_photo, "wait": 6000},
-    {"name": "faces-slider", "js": slider("Faces (brighten faces only)", 0.6), "wait": 6000},
+    {"name": "faces-slider", "js": slider("Faces (brighten people only)", 0.6), "wait": 6000},
     {"name": "08-by-hand-after", "js": sliders, "wait": 500},
     {"name": "why-by-hand", "js": why, "wait": 100},
     {"name": "09-grid", "js": "S.editing = null; render(); 1", "wait": 3000},
