@@ -189,6 +189,18 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .group-head h3 { margin: 0; font-size: 14px; }
 .group .reason { color: var(--muted); font-size: 12.5px; }
 .group.nokeep { border-color: var(--move); }
+/* reviewed: a tick in the head, and the box steps back a little so the ones still to do stand out */
+.group.reviewed { background: none; }
+.group.reviewed .photos { opacity: .8; }
+.reviewed-mark { color: var(--keep); font-weight: 600; font-size: 12.5px; white-space: nowrap; }
+.link-btn { font: inherit; font-size: 12px; font-weight: 400; margin-left: .6rem; padding: 0; border: 0; background: none;
+  color: var(--muted); text-decoration: underline; cursor: pointer; }
+.link-btn:hover { color: var(--text); }
+.btn.ok { border-color: var(--keep); color: var(--keep); font-weight: 600; }
+.review-count { margin-left: .6rem; font-size: 13px; }
+.seen-mark { color: var(--keep); font-weight: 700; }
+.seen-bar { margin-top: .5rem; }
+.resume-bar { margin-bottom: .9rem; }
 .photos { display: flex; flex-wrap: wrap; gap: .7rem; margin-top: .7rem; }
 .photo { width: 208px; border: 3px solid var(--line); border-radius: 8px; background: var(--bg); padding: 4px; font-size: 12px; }
 .photo .pic { position: relative; height: 150px; background: var(--stage); border-radius: 4px; cursor: zoom-in; overflow: hidden; }

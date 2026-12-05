@@ -180,6 +180,16 @@ CREATE TABLE IF NOT EXISTS uploads (
     remote      TEXT,                  -- where it went
     PRIMARY KEY (dest_id, what, rel_path)
 );
+
+-- What the user has looked at and passed (review.py): `what` is 'edit' for
+-- the Edit tab, 'pick:<category>' for a pick checked on the Review tab. Kept
+-- per photo, as the groups are rebuilt by every scan.
+CREATE TABLE IF NOT EXISTS reviewed (
+    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    what    TEXT NOT NULL,
+    at      REAL,
+    PRIMARY KEY (file_id, what)
+);
 """
 
 

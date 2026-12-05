@@ -77,7 +77,9 @@ anything on the RawTherapee route.
   adjustments (8-bit and 16-bit); `auto.py` is auto adjust; `looks.py` is
   looks and sync (named sets of adjustments given to many photos); `level.py`
   leveling; `hdr.py` keeps an iPhone photo's HDR on its corrected copy;
-  `upload.py` and friends the Upload tab. `explain.py` turns the
+  `upload.py` and friends the Upload tab. `review.py` keeps what the user has
+  reviewed (per photo, never per group) and where they were, for picking a
+  folder up again. `explain.py` turns the
   reasons each stage records (table `reasons`) into the sentences of the Why
   panel, the summaries, the hover text and `WHY.txt`: wording goes there.
 - `app/`: `main.js` (Electron, starts the engine), `renderer/app.js` (the whole
@@ -123,7 +125,13 @@ installer (about 10 minutes, 324 MB) and publishes the GitHub release that
 installed copies update from. The feature commit comes first, written for the
 owner in plain words (see `git log`); the version commit is made by the script.
 
-## State at hand-off (2026-12-05, version 0.4.22)
+## State at hand-off (2026-12-05, version 0.4.23)
+
+Released in 0.4.23 (PLAN.md, T): **the work can be put down and
+picked up again**. Groups are ticked as reviewed on Review ("Looks right"),
+photos on Edit (by going through the editor); the counts and the place are
+kept in the folder and the Overview offers "Continue". Checked through the app
+on the 16 and on krc, closed and reopened between sittings.
 
 Released in 0.4.22 (PLAN.md, F):
 

@@ -404,13 +404,13 @@ def api_engine_remove(q, body):
 
 
 def api_option(q, body):
-    """Set a choice for this folder: the RAW source, or whether the picks have
-    been reviewed. (The same-scene choices are a job: faces may need reading.)"""
+    """Set a choice for this folder: the RAW source, or how uploads are laid
+    out. (The same-scene choices are a job: faces may need reading.)"""
     from photofocus import db, fix, scenes
 
     root = _root(body.get("root"))
     key, value = str(body.get("key")), str(body.get("value"))
-    allowed = {"raw_source": fix.RAW_SOURCES, "reviewed": ("0", "1"), "upload_flat": ("0", "1")}
+    allowed = {"raw_source": fix.RAW_SOURCES, "upload_flat": ("0", "1")}
     if value not in allowed.get(key, ()):
         raise ApiError(400, "unknown option")
     conn = _connect(root)
@@ -423,7 +423,7 @@ def api_option(q, body):
 
 
 def api_summary(q, body):
-    from photofocus import apply, clean, db, fix, organise, report, reset, scenes
+    from photofocus import apply, clean, db, fix, organise, report, reset, review, scenes
 
     root = _root(q.get("root"))
     use = {k: {"bytes": v["bytes"], "files": v["files"], "path": str(v["path"])}
@@ -433,6 +433,11 @@ def api_summary(q, body):
     conn = _connect(root)
     try:
         data = report.collect(conn)
+        review.adopt(conn, data["groups"], report._group_kind)
+        seen = review.of_groups(conn, data["groups"], report._group_kind)
+        kept = {c["id"] for c in fix._candidates(conn)}
+        seen["photos"] = len(kept)
+        seen["photos_done"] = len(kept & review.marks(conn, review.EDIT))
         todo = apply.plan(conn, root)
         last = conn.execute("SELECT MAX(applied_at) FROM moves").fetchone()[0]
         undoable = conn.execute("SELECT COUNT(*) FROM moves WHERE applied_at=?",
@@ -462,7 +467,9 @@ def api_summary(q, body):
                 "SELECT COUNT(*) FROM fixes WHERE note NOT LIKE '%used as it is' "
                 "AND note NOT LIKE '%copied unchanged' AND note NOT LIKE '%colour left as shot'"
             ).fetchone()[0],
-            "reviewed": db.get_option(conn, "reviewed") == "1",
+            # what has been checked so far (groups on Review, photos on Edit), and
+            # where the user was when the folder was last open
+            "review": seen, "place": review.place(conn),
             "last_import": json.loads(db.get_option(conn, "last_import") or "null"),
         }
     finally:
@@ -500,12 +507,13 @@ def api_explain(q, body):
 
 
 def api_groups(q, body):
-    from photofocus import explain, report
+    from photofocus import explain, report, review
 
     root = _root(q.get("root"))
     conn = _connect(root)
     try:
         data = report.collect(conn)
+        review.of_groups(conn, data["groups"], report._group_kind)
         by_hand = {r["file_id"] for r in conn.execute("SELECT file_id FROM decisions")}
         moved = {r["from_path"] for r in conn.execute("SELECT from_path FROM moves")}
         order = {"keeper": 0, "keep_both": 0, "undecided": 1, "move": 2}
@@ -539,9 +547,46 @@ def api_role(q, body):
     return {"ok": True}
 
 
+def api_seen(q, body):
+    """Mark photos as reviewed, or as not: `what` is "edit", or "pick:" and the
+    category of the group they were checked in. Answers with the folder's counts."""
+    from photofocus import fix, report, review
+
+    root = _root(body.get("root"))
+    ids = [int(i) for i in body.get("file_ids") or []]
+    conn = _connect(root)
+    try:
+        review.mark(conn, ids, str(body.get("what")), on=body.get("on") is not False)
+        seen = review.of_groups(conn, report.collect(conn)["groups"], report._group_kind)
+        kept = {c["id"] for c in fix._candidates(conn)}
+        seen["photos"] = len(kept)
+        seen["photos_done"] = len(kept & review.marks(conn, review.EDIT))
+        return {"review": seen}
+    except ValueError as e:
+        raise ApiError(400, str(e)) from e
+    finally:
+        conn.close()
+
+
+def api_place(q, body):
+    """Keep where the user is in this folder, for "Continue where you left off"."""
+    from photofocus import review
+
+    root = _root(body.get("root"))
+    if not _indexed(root):
+        return {"place": None}
+    conn = _connect(root)
+    try:
+        return {"place": review.set_place(conn, body.get("place"))}
+    except ValueError as e:
+        raise ApiError(400, str(e)) from e
+    finally:
+        conn.close()
+
+
 def api_photos(q, body):
     """Every photo being kept, in scene order: what `fix` will write."""
-    from photofocus import adjust, auto, fix, looks
+    from photofocus import adjust, auto, fix, looks, review
 
     root = _root(q.get("root"))
     conn = _connect(root)
@@ -551,6 +596,7 @@ def api_photos(q, body):
         by_look = looks.labels(conn, adjs)
         look_only = looks.only(conn, adjs)
         own = fix.own_sources(conn)
+        seen = review.marks(conn, review.EDIT)
         fixed = {r["file_id"]: r for r in conn.execute(
             "SELECT file_id, out_path, note, adj FROM fixes")}
         out = []
@@ -573,6 +619,7 @@ def api_photos(q, body):
                     "fixed": row["out_path"] if row is not None else None,
                     "fixed_note": row["note"] if row is not None else None,
                     "fixed_stale": stale,
+                    "seen": it["id"] in seen,   # looked at in the editor (review.py)
                 })
         return {"photos": out, "defaults": adjust.DEFAULT, "ranges": adjust.RANGES,
                 "auto_undoable": len(by_auto), "look_undo": looks.undo_view(conn),
@@ -585,11 +632,12 @@ def api_all(q, body):
     """Every photo and video of the folder with what has become of it: kept or
     marked to set aside, already in _dupes, flagged for a second look, and how
     its copy in _fixed was written."""
-    from photofocus import aside
+    from photofocus import aside, review
 
     root = _root(q.get("root"))
     conn = _connect(root)
     try:
+        seen = review.marks(conn, review.EDIT)
         marked = {r[0] for r in conn.execute("SELECT file_id FROM group_members WHERE role='move'")}
         grouped = {r[0] for r in conn.execute(
             "SELECT gm.file_id FROM group_members gm JOIN groups g ON g.id=gm.group_id "
@@ -615,7 +663,7 @@ def api_all(q, body):
                 "where": "marked" if r["id"] in marked else "kept",
                 "grouped": r["id"] in grouped, "look": look.get(r["id"]),
                 "by_hand": r["id"] in by_hand, "adjusted": r["id"] in adjusted,
-                "scene": r["id"] in in_scene,
+                "scene": r["id"] in in_scene, "seen": r["id"] in seen,
                 "copy": None if note is None else ("as_shot" if note.endswith(plain) else "corrected"),
             })
         for a in aside.listing(conn, root):
@@ -633,7 +681,7 @@ def api_adjust(q, body):
     """Store the editor's adjustment for the given photos. `auto` in the
     answer: whether the (first) photo is still as auto adjust set it, which it
     is when only its frame was changed (turned, mirrored, cropped)."""
-    from photofocus import adjust, auto
+    from photofocus import adjust, auto, review
 
     root = _root(body.get("root"))
     ids = [int(i) for i in body.get("file_ids") or []]
@@ -641,6 +689,9 @@ def api_adjust(q, body):
     try:
         was = adjust.load(conn)
         saved = adjust.save(conn, ids, body.get("adj"), keep_angle=bool(body.get("keep_angle")))
+        # The editor saves a photo when it is changed and when it is left: either
+        # way it has been looked at.
+        review.mark(conn, ids, review.EDIT)
         if not body.get("keep_angle"):
             for fid in ids:
                 auto.framed(conn, fid, was.get(fid), saved)
@@ -889,7 +940,7 @@ POST = {"/api/looks/save": api_look_save, "/api/looks/remove": api_look_remove,
         "/api/source": api_source, "/api/destinations/save": api_destination_save, "/api/destinations/remove": api_destination_remove,
         "/api/destinations/test": api_destination_test, "/api/destinations/connect": api_destination_connect,
         "/api/library/add": api_library_add, "/api/library/remove": api_library_remove,
-        "/api/role": api_role, "/api/adjust": api_adjust, "/api/frame": api_frame, "/api/job": api_job_start,
+        "/api/role": api_role, "/api/seen": api_seen, "/api/place": api_place, "/api/adjust": api_adjust, "/api/frame": api_frame, "/api/job": api_job_start,
         "/api/option": api_option, "/api/engine/remove": api_engine_remove,
         "/api/job/cancel": api_job_cancel, "/api/across/resolve": api_across_resolve}
 

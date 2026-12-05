@@ -56,6 +56,13 @@ const S = {
   restoreTo: null,     // a scroll still to give back once the screen's photos are in
   lastEdit: null,      // the photo open in the editor when the Edit tab was left
   wantEdit: null,      // that photo, to open again once the Edit tab's photos are in
+  // Reviewing, and picking the work up again (kept in the folder: review.py):
+  reviewShow: 'all',   // the Review tab's third filter: 'all', 'todo' (not reviewed) or 'done'
+  at: { group: null, photo: null },   // a photo of the group, and the photo, last worked on
+  resume: null,        // where the folder was left, offered on the Overview until the user moves
+  fresh: false,        // the folder was just opened: its place is still to be read
+  groupFocus: null,    // Review: a group to bring into view ('next': the first not reviewed)
+  editFocus: null,     // Edit: a photo to bring into view in the grid
 };
 
 async function api(path, body) {
@@ -506,6 +513,10 @@ async function selectFolder(path) {
   S.place = {}; S.shownKey = null; S.restoreTo = null;
   S.wantEdit = S.lastEdit = null;
   S.allIds = S.editIds = null;
+  S.reviewShow = 'all';
+  S.at = { group: null, photo: null };
+  S.resume = S.groupFocus = S.editFocus = null;
+  S.fresh = true;
   S.stamp = Date.now();
   S.opening = null;
   renderFolders();
@@ -524,7 +535,50 @@ async function refresh() {
   }
   if (S.root !== root) return;   // another folder was chosen meanwhile
   S.summary = summary;
+  if (S.fresh && summary.indexed) {
+    // Just opened: where it was left. Offered on the Overview, not jumped to.
+    S.fresh = false;
+    const was = summary.place;
+    if (was) S.at = { group: was.group || null, photo: was.photo || null };
+    S.resume = was && was.tab !== 'overview' ? was : null;
+    placeSent = placeKey(root, was || { tab: 'overview', filter: 'all', type: 'all', show: 'all', group: null, photo: null, editing: false });
+  }
   render();
+}
+
+// Where the user is, kept in the folder as they go (a moment after each move,
+// and only when it changed), so the folder can be picked up again there.
+let placeSent = '', placeTimer = 0;
+const placeKey = (root, x) => root + JSON.stringify([x.tab, x.filter, x.type, x.show, x.group || null, x.photo || null, !!x.editing]);
+function notePlace() {
+  // Not while the place it was left at is still on offer: looking at the Overview is not a move.
+  if (!S.root || S.across || S.fresh || S.resume || !S.summary || !S.summary.indexed) return;
+  const place = {
+    tab: S.tab, filter: S.filter, type: S.reviewType, show: S.reviewShow,
+    group: S.at.group, photo: S.at.photo, editing: S.tab === 'colour' && S.editing !== null,
+  };
+  const root = S.root, key = placeKey(root, place);
+  clearTimeout(placeTimer);
+  if (key === placeSent) return;
+  placeTimer = setTimeout(() => { placeSent = key; api('/api/place', { root, place }).catch(() => {}); }, 400);
+}
+
+const TAB_NAME = { photos: 'All photos', duplicates: 'Review', colour: 'Edit', upload: 'Upload', cleanup: 'Clean up' };
+/** Go back to where the folder was left (the Overview's "Continue"). */
+function resume() {
+  const r = S.resume;
+  if (!r) return;
+  S.resume = null;
+  if (r.tab === 'duplicates') {
+    S.filter = r.filter || 'all';
+    S.reviewType = TYPES.some(([k]) => k === r.type) ? r.type : 'all';
+    S.reviewShow = ['todo', 'done'].includes(r.show) ? r.show : 'all';
+    S.groupFocus = r.group || 'next';
+  }
+  if (r.tab === 'colour') {
+    if (r.editing && r.photo) S.lastEdit = r.photo; else S.editFocus = r.photo || null;
+  }
+  setTab(r.tab);
 }
 
 // ---------------------------------------------------------------- frame
@@ -605,6 +659,7 @@ function render() {
   ({ overview: viewOverview, photos: viewPhotos, duplicates: viewDuplicates, colour: viewColour, upload: viewUpload, cleanup: viewCleanup })[S.tab](view);
   const ready = { photos: S.all, duplicates: S.groups, colour: S.photos, upload: S.dest }[S.tab] !== null;
   if (S.restoreTo !== null && ready) { restoreScroll(view, S.restoreTo); S.restoreTo = null; }
+  notePlace();
 }
 
 // Scroll a page back to where it was. The grids add photos as they come into
@@ -629,16 +684,14 @@ function setTab(tab) {
     S.lastEdit = S.editing !== null && S.photos && S.photos[S.editing] ? S.photos[S.editing].file_id : null;
   }
   if (tab === 'colour' && S.tab !== 'colour') S.wantEdit = S.lastEdit || null;
+  // Leaving the editor by a tab: the photo that was open has been looked at.
+  if (S.tab === 'colour' && S.editing !== null && S.photos && S.photos[S.editing] && !S.photos[S.editing].seen) {
+    api('/api/seen', { root: S.root, file_ids: [S.photos[S.editing].file_id], what: 'edit' }).catch(() => {});
+  }
+  S.resume = null;   // the user has moved on from where the folder was left
   S.tab = tab;
   S.editing = null;
-  if (tab === 'duplicates') {
-    S.groups = null;   // always fresh: picks may have changed elsewhere
-    // Opening the review counts as having looked; noted in the folder, so the
-    // overview can point at the step after it.
-    if (S.root && S.summary && S.summary.indexed && !S.summary.reviewed) {
-      api('/api/option', { root: S.root, key: 'reviewed', value: '1' }).catch(() => {});
-    }
-  }
+  if (tab === 'duplicates') S.groups = null;   // always fresh: picks may have changed elsewhere
   if (tab === 'colour') S.photos = null;
   if (tab === 'photos') S.all = null;
   refresh();
@@ -779,6 +832,8 @@ const STEP_HELP = {
     ['What to do.', 'Open the Review tab and look through the groups. In each one, the photo marked Keep stays and those marked Set aside will be moved in step 3.'],
     ['Changing a pick.', 'Click a photo to see it large. Press K to keep it or X to set it aside, or use the buttons. You can keep more than one photo in a group, or all of them.'],
     ['Your choices stick.', 'A pick you make by hand is remembered in this folder and survives scanning again.'],
+    ['Keeping count.', 'When a group is right, press "Looks right" (Enter in the large view): it is ticked as reviewed and the next one comes up. Changing a pick ticks the group too. The tab counts how many are done, "Not reviewed" shows only the rest, and "Mark all as reviewed" is there if you trust the scan.'],
+    ['Stopping and coming back.', 'The ticks are kept in this folder. Close the app whenever you like: when the folder is opened again the Overview says how many groups are left and offers to continue where you were. A group that a later scan adds a shot to comes back as not reviewed.'],
     ['Nothing moves here.', 'Reviewing only changes the marks. Files move in the next step, and only when you press the button.'],
   ],
   3: [
@@ -804,6 +859,7 @@ const STEP_HELP = {
     ['RAW: develop from sensor data.', 'Converts the RAW with RawTherapee in the background. Choose it when photos need a large exposure or colour change, or have blown highlights. About 6 seconds a photo and larger files. It applies to the whole folder.'],
     ['Edit photos.', 'Opens the Edit tab, where you can change any photo by hand: rotate, mirror, crop and level it, and set white balance amount, warmth, tint, exposure, contrast, highlights, shadows, faces and saturation. "Auto adjust" there sets exposure, contrast, highlights, shadows, faces and leveling for one photo or for all of them, and can be undone.'],
     ['Running it again.', 'Only what changed is rewritten: photos you adjusted, a different RAW choice, or picks you changed. Copies of photos you have since set aside are removed from _fixed.'],
+    ['Keeping count in Edit.', 'A photo you open in Edit is ticked as reviewed when you go on to the next or close it. The Edit tab counts them and can show only those still to do, so a long shoot can be done over several sittings. "Auto adjust all" and looks do not tick anything: they do not mean you looked.'],
   ],
   6: [
     ['What to upload.', 'The _fixed folder is the finished set: corrected copies and the kept videos. The Upload tab can send that, or the kept originals as they came from the camera.'],
@@ -862,8 +918,11 @@ function viewOverview(view) {
 
   // The workflow, top to bottom. Exactly one step is "next": the first thing
   // still to do. The others say whether they are done, optional or not needed.
+  // Reviewed so far: groups on the Review tab, photos on the Edit tab.
+  const rv = s.review || { groups: 0, groups_done: 0, photos: 0, photos_done: 0 };
+  const left = rv.groups - rv.groups_done;
   const toReview = sum.groups > 0 && (s.to_move.files > 0 || sum.undecided_groups > 0);
-  const next = toReview && (!s.reviewed || sum.undecided_groups > 0) ? 2
+  const next = toReview && (left > 0 || sum.undecided_groups > 0) ? 2
     : s.to_move.files > 0 ? 3
     : s.to_write > 0 ? 5 : 6;
   const LABEL = { done: 'Done', next: 'Next', optional: 'Optional', none: 'Nothing to do', later: 'Later', running: 'Working…' };
@@ -905,12 +964,15 @@ function viewOverview(view) {
       `${plural(sum.total_files, 'file')} indexed and the best shot picked in each group of similar photos. ` +
       'Scan again after adding or removing photos; your own picks are kept.',
       act(1, 'Scan again', () => startJob('scan'), null, ['scan', 'Scanning…'])),
-    step(2, state(2, s.reviewed && sum.groups > 0, sum.groups ? 'later' : 'none'), 'Review the picks',
+    step(2, state(2, sum.groups > 0 && left === 0, sum.groups ? 'later' : 'none'), 'Review the picks',
       sum.groups
-        ? `${plural(sum.groups, 'group')} of similar shots. Check which photo is kept in each, and change any you disagree with.${hand}` +
+        ? `${plural(sum.groups, 'group')} of similar shots. Check which photo is kept in each, and change any you disagree with.` +
+          (rv.groups ? (left ? ` ${rv.groups_done} of ${rv.groups} reviewed, ${left} left.` : ` All ${rv.groups} reviewed.`) : '') + hand +
           (sum.undecided_groups ? ` ${sum.undecided_groups} still undecided.` : '')
         : 'No duplicates or similar shots were found.',
-      sum.groups ? act(2, 'Review picks', () => setTab('duplicates')) : null),
+      // With some done and some left, the button goes to the first group still to do.
+      sum.groups ? act(2, rv.groups_done && left ? 'Continue review' : 'Review picks',
+        () => { if (left) S.groupFocus = 'next'; setTab('duplicates'); }) : null),
     step(3, state(3, s.moved_aside > 0, s.to_move.files ? 'later' : 'none'), 'Move the set-aside photos',
       s.to_move.files
         ? `${moveSplit(s.to_move)} (${bytes(s.to_move.bytes)}). Nothing is deleted, and it can be undone.`
@@ -925,7 +987,8 @@ function viewOverview(view) {
         : (s.fixed ? `_fixed is up to date: ${s.fixed_changed} colour-corrected, ${s.fixed - s.fixed_changed} left as shot because they needed nothing` +
             `${count('video') ? `, plus ${plural(count('video'), 'video')} copied as ${count('video') === 1 ? 'it is' : 'they are'}` : ''}. ` : '')) +
       'Every kept photo and video gets a copy in _fixed; colour is corrected only where it needs it. ' +
-      (s.adjusted ? `${plural(s.adjusted, 'photo')} adjusted.` : 'Change individual photos under Edit first if you like.'),
+      (s.adjusted ? `${plural(s.adjusted, 'photo')} adjusted.` : 'Change individual photos under Edit first if you like.') +
+      (rv.photos_done ? ` ${rv.photos_done} of ${plural(rv.photos, 'photo')} reviewed in Edit.` : ''),
       count('raw') ? rawChoice(s.raw) : null,
       h('button', { class: 'btn', onclick: () => setTab('colour') }, 'Edit photos'),
       act(5, s.fixed ? 'Write copies again' : 'Write copies', () => startJob('fix'), null, ['fix', 'Writing copies…'])),
@@ -938,7 +1001,8 @@ function viewOverview(view) {
       act(6, 'Upload…', () => setTab('upload'))));
 
   const NEXT_TEXT = {
-    2: 'Next: review which photo is kept in each group of similar shots.',
+    2: 'Next: review which photo is kept in each group of similar shots.' +
+      (rv.groups_done && left ? ` ${left} of ${plural(rv.groups, 'group')} left.` : ''),
     3: 'Next: move the set-aside photos out of the way. Duplicates go to _dupes, your own rejects to _rejected, and any of them can be put back.',
     5: 'Next: write the corrected copies.',
     6: 'All done. The _fixed folder is ready to upload.',
@@ -949,13 +1013,23 @@ function viewOverview(view) {
       ? `Import from ${li.source}: ${li.failed} of ${plural(li.files, 'file')} could NOT be copied. Do not format the card; import again.`
       : `Imported from ${li.source} on ${new Date(li.at * 1000).toLocaleString()}: all ${plural(li.files, 'file')} copied and checked against the card. The card can be formatted.`) : null;
   const banner = h('div', { class: `next-banner${next === 6 ? ' finished' : ''}` }, NEXT_TEXT[next]);
+  // Where the folder was left last time, until the user goes somewhere.
+  const r = S.resume;
+  const leftAt = !r ? ''
+    : r.tab === 'duplicates' ? (rv.groups ? `Review, ${rv.groups_done} of ${plural(rv.groups, 'group')} reviewed` : 'Review')
+    : r.tab === 'colour' ? (r.editing && r.photo_name ? `Edit, with ${r.photo_name} open` : 'Edit') +
+        (rv.photos ? `, ${rv.photos_done} of ${plural(rv.photos, 'photo')} reviewed` : '')
+    : TAB_NAME[r.tab] || '';
+  const resumeBar = r ? h('div', { class: 'only-bar resume-bar' },
+    h('span', { class: 'grow' }, h('b', {}, 'Where you left off: '), `${leftAt}.`),
+    h('button', { id: 'resume', class: 'btn primary', onclick: resume }, 'Continue')) : null;
 
   const did = summaryCard('scan', 'What the scan did', (l) => {
     setTab('photos');
     S.allIds = { ids: l.ids, label: l.text };   // after setTab, which clears it
     S.allFilter = 'all'; S.allType = 'all'; S.allSearch = ''; S.allCamera = '';
   });
-  view.replaceChildren(...[tiles, imported, banner, did, steps].filter(Boolean));
+  view.replaceChildren(...[tiles, imported, resumeBar, banner, did, steps].filter(Boolean));
   if (running) renderJob();   // fill in the step's progress line
 
   const st = s.settings;
@@ -1106,10 +1180,13 @@ function moveSplit(t) {
 
 async function applyMoves() {
   const t = S.summary.to_move;
+  const rv = S.summary.review || { groups: 0, groups_done: 0 };
+  const left = rv.groups - rv.groups_done;
   const ok = await ask({
     title: `Move ${plural(t.files, 'file')} aside?`,
     body: `${moveSplit(t)} (${bytes(t.bytes)}), inside this folder, ` +
-      'keeping their sub-folders. Nothing is deleted, and "Undo last move" puts them back.',
+      'keeping their sub-folders. Nothing is deleted, and "Undo last move" puts them back.' +
+      (left ? ` You have not reviewed ${left} of the ${plural(rv.groups, 'group')} yet.` : ''),
     ok: 'Move aside',
   });
   if (ok) startJob('apply');
@@ -1291,6 +1368,7 @@ function viewPhotos(view) {
           p.kind === 'video' ? 'video' : null,
           p.copy === 'corrected' ? 'corrected' : p.copy === 'as_shot' ? 'as shot' : null,
           p.adjusted ? 'adjusted' : null, p.by_hand ? 'picked by me' : null, p.look ? 'second look' : null,
+          p.seen ? '\u2713 reviewed' : null,
         ].filter(Boolean).join(' · ') || ' ')), sentinel);
     }
     next += 120;
@@ -1360,10 +1438,95 @@ async function loadGroups() {
 // A pick you made that is still in the folder (not yet moved to _dupes).
 const byHand = (m) => m.by_hand && !m.moved;
 
+// A group there is something to check in: not the user's own set-aside photos.
+const toCheck = (g) => g.category !== 'manual';
+const notDone = (g) => toCheck(g) && !g.reviewed;
+const inFilter = (g) => (S.filter === 'all' ? true
+  : S.filter === 'hand' ? g.members.some(byHand)
+  : g.category === S.filter);
+
 function shownGroups() {
-  return S.groups.filter(groupOfType(S.reviewType)).filter((g) => S.filter === 'all' ? true
-    : S.filter === 'hand' ? g.members.some(byHand)
-    : g.category === S.filter);
+  return S.groups.filter(groupOfType(S.reviewType)).filter(inFilter)
+    .filter((g) => (S.reviewShow === 'todo' ? notDone(g) : S.reviewShow === 'done' ? toCheck(g) && g.reviewed : true));
+}
+
+// The third row of the Review tab: how far the review has got. Made again,
+// in place, whenever a group is ticked.
+function reviewRow() {
+  const pool = S.groups.filter(groupOfType(S.reviewType)).filter(toCheck);
+  const done = pool.filter((g) => g.reviewed).length, left = pool.length - done;
+  const chip = (key, label) => h('button', {
+    class: `chip${S.reviewShow === key ? ' on' : ''}`, onclick: () => { S.reviewShow = key; render(); },
+  }, label);
+  return h('div', { class: 'chip-row', id: 'review-row' },
+    h('span', { class: 'chip-label' }, 'Reviewed by you'),
+    chip('all', 'All'), chip('todo', `Not reviewed (${left})`), chip('done', `Reviewed (${done})`),
+    h('b', { class: 'review-count' }, `${done} of ${plural(pool.length, 'group')} reviewed`),
+    left ? h('button', { class: 'btn small', title: 'Go to the first group you have not reviewed',
+      onclick: () => { const g = nextTodo(null); if (g) gotoGroup(g); else toast('Nothing left to review in what is shown.'); } }, 'Next not reviewed') : null,
+    left ? h('button', { class: 'btn small', title: 'Tick every group shown as reviewed, without going through them',
+      onclick: markAllGroups }, 'Mark all as reviewed') : null);
+}
+
+// Brings a group's box into being if the list has not got that far yet (set by viewDuplicates).
+let reachGroup = () => {};
+function gotoGroup(g) {
+  reachGroup(g);
+  const el = groupEls.get(g.id);
+  if (!el || !el.isConnected) return;
+  restoreToken += 1;
+  el.scrollIntoView({ block: 'start' });
+}
+
+/** The first group not reviewed after `g` in the list it is shown in, else the first of all. */
+function nextTodo(g, list) {
+  list = list || shownGroups();
+  const from = g ? list.indexOf(g) + 1 : 0;
+  return list.slice(from).find(notDone) || list.find((x) => x !== g && notDone(x)) || null;
+}
+
+/** Tick a group as reviewed (or take the tick off); `advance` goes on to the next one to do. */
+async function markGroup(g, on, advance) {
+  const ids = g.members.filter((m) => !m.moved).map((m) => m.file_id);
+  try {
+    const r = await api('/api/seen', { root: S.root, file_ids: ids, what: `pick:${g.category}`, on });
+    if (S.summary) S.summary.review = r.review;
+  } catch (e) { toast(e.message); return; }
+  g.reviewed = on;
+  S.at.group = ids[0] || null;
+  const old = groupEls.get(g.id);
+  const list = old ? old._groups : null;
+  if (old) old.replaceWith(groupEl(g, old._groups));
+  const row = $('review-row');
+  if (row) row.replaceWith(reviewRow());
+  const viewing = !$('viewer').hidden && V.mode === 'groups';
+  const to = advance ? nextTodo(g, viewing ? V.groups : list) : null;
+  if (advance && !to) toast('That was the last one: every group shown is reviewed.');
+  if (viewing) {
+    if (to) { V.gi = V.groups.indexOf(to); V.mi = 0; }
+    renderViewer();
+  } else if (to) gotoGroup(to);
+  notePlace();
+}
+
+async function markAllGroups() {
+  const todo = S.groups.filter(groupOfType(S.reviewType)).filter(inFilter).filter(notDone);
+  if (!todo.length) return;
+  if (!await ask({
+    title: `Mark ${plural(todo.length, 'group')} as reviewed?`,
+    body: 'For when you trust the scan and do not want to check each group. The picks stay as they are; ' +
+      'the tick can be taken off any group again.',
+    ok: 'Mark as reviewed',
+  })) return;
+  try {
+    for (const cat of new Set(todo.map((g) => g.category))) {
+      const ids = todo.filter((g) => g.category === cat).flatMap((g) => g.members.filter((m) => !m.moved).map((m) => m.file_id));
+      const r = await api('/api/seen', { root: S.root, file_ids: ids, what: `pick:${cat}`, on: true });
+      if (S.summary) S.summary.review = r.review;
+    }
+    for (const g of todo) g.reviewed = true;
+  } catch (e) { toast(e.message); }
+  render();
 }
 
 function viewDuplicates(view) {
@@ -1384,6 +1547,8 @@ function viewDuplicates(view) {
   const mixed = everything.some(isVideo) && everything.some((x) => !isVideo(x));
   if (!mixed) S.reviewType = 'all';   // nothing to choose between
   const pool = S.groups.filter(groupOfType(S.reviewType));
+  // A kind that has no group left (a place kept from last time, say) shows everything.
+  if (KIND_LABEL[S.filter] && !pool.some((g) => g.category === S.filter)) S.filter = 'all';
   const here = h('div', { class: 'chip-row' }, h('span', { class: 'chip-label' }, 'In the folder, to review'),
     // With nothing left, "All (0 groups)" beside the moved counts reads as a fault.
     pool.length ? chip('all', 'All', plural(pool.length, 'group')) : chip('all', 'Nothing left to review', ''));
@@ -1417,9 +1582,10 @@ function viewDuplicates(view) {
       class: `chip${S.reviewType === key ? ' on' : ''}`, onclick: () => { S.reviewType = key; render(); },
     }, `${label} (${countOf(key)})`))) : null;
   const note = h('div', { class: 'toolbar' });
-  const bar = h('div', { class: 'chip-rows' }, here, gone.children.length > 1 ? gone : null, types, note);
-  if (S.filter === 'all') here.children[1].classList.add('on');   // in case the filter was just reset
   const open = moved.find((m) => m.key === S.filter);
+  const bar = h('div', { class: 'chip-rows' }, here, gone.children.length > 1 ? gone : null, types,
+    !open && pool.some(toCheck) ? reviewRow() : null, note);
+  if (S.filter === 'all') here.children[1].classList.add('on');   // in case the filter was just reset
   if (open) { viewAside(view, bar, note, open.files, open.folder); return; }
   // How loosely shots of the same scene are grouped: a choice for this folder.
   const sceneLevel = S.summary.scene || 'careful';
@@ -1439,14 +1605,16 @@ function viewDuplicates(view) {
     'What the scan does with a same-scene group. The best shot is the one with the most eyes open, then the sharpest.',
     [['all', 'In each: keep all, suggest the best'], ['best', 'In each: keep only the best']]);
   note.append(scene, scenePick, h('span', { class: 'muted small-text' },
-    'Click a photo to view it large. Green is kept, red is set aside. Use the buttons to change a pick.'));
+    'Click a photo to view it large. Green is kept, red is set aside. Use the buttons to change a pick, and "Looks right" when a group is as you want it.'));
 
   const list = h('div', {});
   view.replaceChildren(bar, list);
   groupEls.clear();
+  reachGroup = () => {};
   const groups = shownGroups();
-  if (!groups.length) { list.append(h('p', { class: 'muted' }, S.aside && S.aside.length && !S.groups.length
+  if (!groups.length) { S.groupFocus = null; list.append(h('p', { class: 'muted' }, S.aside && S.aside.length && !S.groups.length
     ? 'Every pick in this folder has been dealt with. What was moved out is listed in the row above.'
+    : S.reviewShow === 'todo' && S.groups.some(toCheck) ? 'Every group here has been reviewed.'
     : 'Nothing to review here.')); return; }
 
   // Groups are added as they scroll into reach, so a large library opens at once.
@@ -1463,6 +1631,18 @@ function viewDuplicates(view) {
   list.append(sentinel);
   more();
   watcher.observe(sentinel);
+  reachGroup = (g) => {
+    const at = groups.indexOf(g);
+    while (at >= 0 && next <= at && next < groups.length) more();
+  };
+  // Coming back to the review: the group it was left at, or the first one still to do after it.
+  if (S.groupFocus) {
+    const f = S.groupFocus;
+    S.groupFocus = null;
+    const from = f === 'next' ? 0 : Math.max(0, groups.findIndex((g) => g.members.some((m) => m.file_id === f)));
+    const target = groups.slice(from).find(notDone) || groups.find(notDone) || (from ? groups[from] : null);
+    if (target && target !== groups[0]) { S.restoreTo = null; gotoGroup(target); }
+  }
 }
 
 // The files already moved to _dupes or to _rejected. They are no longer in the
@@ -1528,7 +1708,7 @@ function groupEl(g, groups) {
   // In a same-scene group nothing may be set aside yet: offer the suggestion.
   const others = g.category === 'scene' && g.members.some((m) => m.best)
     ? canChange.filter((m) => !m.best && m.role !== 'move') : [];
-  const el = h('section', { class: `group edge-${FAMILY[g.category] || 'none'}${kept ? '' : ' nokeep'}` },
+  const el = h('section', { class: `group edge-${FAMILY[g.category] || 'none'}${kept ? '' : ' nokeep'}${toCheck(g) && g.reviewed ? ' reviewed' : ''}` },
     h('div', { class: 'group-head' },
       familyMark(g.category),
       // the mark already says "Same scene"; the other kinds have a name of their own within their family
@@ -1545,7 +1725,14 @@ function groupEl(g, groups) {
       g.members.some((m) => m.by_hand) ? h('button', {
         class: 'btn small', title: 'Forget my changes in this group and pick automatically again',
         onclick: () => startJob('repick', { file_ids: g.members.map((m) => m.file_id) }),
-      }, 'Back to automatic') : null),
+      }, 'Back to automatic') : null,
+      !toCheck(g) || !canChange.length ? null : g.reviewed
+        ? h('span', { class: 'reviewed-mark' }, '\u2713 Reviewed',
+          h('button', { class: 'link-btn', title: 'Take the tick off: this group is to be looked at again', onclick: () => markGroup(g, false) }, 'Not reviewed'))
+        : h('button', {
+          class: 'btn small ok', title: 'The picks in this group are as you want them: tick it as reviewed and go to the next one',
+          onclick: () => markGroup(g, true, true),
+        }, 'Looks right')),
     h('div', { class: 'photos' }, g.members.map((m) => photoEl(g, m, groups))));
   groupEls.set(g.id, el);
   el._groups = groups;
@@ -1583,6 +1770,9 @@ async function setRole(g, members, role) {
   const old = groupEls.get(g.id);
   if (old) old.replaceWith(groupEl(g, old._groups));
   if (!$('viewer').hidden) renderViewer();
+  // A pick changed by hand: the group has been looked at.
+  if (notDone(g)) markGroup(g, true);
+  else { S.at.group = g.members[0].file_id; notePlace(); }
   api(`/api/summary?${query({ root: S.root })}`).then((s) => { S.summary = s; }).catch(() => {});
   loadLibrary().catch(() => {});   // the folder list shows how many files are set aside
 }
@@ -1628,8 +1818,9 @@ function closeViewer() {
     V.tidy(p && p.file_id, V.changed);
     return;
   }
+  if (V.groups[V.gi]) reachGroup(V.groups[V.gi]);
   const el = groupEls.get((V.groups[V.gi] || {}).id);
-  if (el) el.scrollIntoView({ block: 'center' });
+  if (el && el.isConnected) el.scrollIntoView({ block: 'center' });
 }
 
 // The large picture of a file of All photos, and its small one.
@@ -1702,6 +1893,11 @@ function renderViewer() {
     h('span', { class: `tag ${m.role}` }, m.moved ? 'Moved aside' : ROLE_LABEL[m.role] || m.role),
     ` ${m.rel_path}${dims} · ${bytes(m.size)} `, eyesText(m) || '');
   $('viewer-keep').disabled = $('viewer-move').disabled = !!m.moved;
+  $('viewer-ok').hidden = !toCheck(g);
+  $('viewer-ok').textContent = g.reviewed ? '\u2713 Reviewed' : 'Looks right (Enter)';
+  $('viewer-ok').title = g.reviewed ? 'This group is ticked as reviewed. Enter goes to the next one still to do.'
+    : 'The picks in this group are as you want them: tick it as reviewed and go to the next one';
+  $('viewer-ok').classList.toggle('on', !!g.reviewed);
   $('viewer-why-btn').classList.toggle('on', S.whyOpen);
   $('viewer-why').hidden = !S.whyOpen || !!m.moved;
   if (S.whyOpen && !m.moved) {
@@ -1727,6 +1923,7 @@ function renderViewer() {
 const WHERE_STRIP = { kept: 'keeper', marked: 'move', dupes: 'aside', rejected: 'aside' };
 
 function renderBrowser() {
+  $('viewer-ok').hidden = true;
   const list = V.list;
   if (!list.length) { closeViewer(); return; }
   V.li = Math.max(0, Math.min(V.li, list.length - 1));
@@ -1824,6 +2021,15 @@ async function viewerRole(role) {
   }
   const g = V.groups[V.gi], m = g.members[V.mi];
   if (!m.moved && (m.role === 'move') !== (role === 'move')) setRole(g, [m], role);
+}
+/** Enter in the Review viewer: this group is right, on to the next one still to do. */
+function viewerOk() {
+  if (V.mode !== 'groups') return;
+  const g = V.groups[V.gi];
+  if (!g || !toCheck(g)) return;
+  if (!g.reviewed) { markGroup(g, true, true); return; }
+  const to = nextTodo(g, V.groups);
+  if (to) { V.gi = V.groups.indexOf(to); V.mi = 0; renderViewer(); } else toast('Every group shown is reviewed.');
 }
 function viewerEdit() {
   if (V.mode !== 'list') return;
@@ -2091,8 +2297,11 @@ function viewColour(view) {
   if (S.editing !== null && S.photos[S.editing]) { viewEditor(view); return; }
   const stale = S.photos.filter((p) => p.fixed_stale).length;
   const unwritten = S.photos.filter((p) => !p.fixed).length;
+  // Reviewed: looked at in the editor. "Not reviewed" narrows the grid to the rest, as it stands now.
+  const seenN = S.photos.filter((p) => p.seen).length;
+  if (S.editIds && S.editIds.unseen) S.editIds.ids = S.photos.filter((p) => !p.seen).map((p) => p.file_id);
   const status = !S.photos.length ? 'No kept photos.'
-    : `${plural(S.photos.length, 'kept photo')}, ` +
+    : `${plural(S.photos.length, 'kept photo')}, ${seenN} reviewed, ` +
       (S.asShot ? 'shown as they came from the camera. ' : 'shown as the corrected copy will look. ') +
       'Click one to adjust it. ' +
       (unwritten ? `${unwritten} not written to _fixed yet. ` : '') +
@@ -2159,6 +2368,17 @@ function viewColour(view) {
       ok: 'Level',
     })) startJob('level', target ? { file_ids: target } : {});
   };
+  const markSeen = async (on) => {
+    const ids = ticked();
+    if (!ids.length) return;
+    try {
+      const r = await api('/api/seen', { root: S.root, file_ids: ids, what: 'edit', on });
+      S.summary.review = r.review;
+      for (const p of S.photos) if (S.allSel.has(p.file_id)) p.seen = on;
+      for (const id of ids) S.allSel.delete(id);
+    } catch (e) { toast(e.message); }
+    render();
+  };
   const levelUndoable = S.photoMeta.levelUndoable;
   const tickCount = h('b', {});
   const tickBar = h('div', { class: 'toolbar selbar' });
@@ -2173,8 +2393,17 @@ function viewColour(view) {
   const did = undoable ? summaryCard('auto', 'What auto adjust did', (l) => { S.editIds = { ids: l.ids, label: l.text }; render(); }) : null;
   const only = S.editIds ? new Set(S.editIds.ids) : null;
   const onlyBar = only ? h('div', { class: 'only-bar' },
-    h('span', { class: 'grow' }, h('b', {}, 'Showing only: '), S.editIds.label),
+    h('span', { class: 'grow' }, h('b', {}, 'Showing only: '), S.editIds.label,
+      S.editIds.unseen && !only.size ? '. There are none: every photo has been reviewed.' : ''),
     h('button', { class: 'btn small', onclick: () => { S.editIds = null; render(); } }, 'Show every photo')) : null;
+  // How far the review of the photos has got, and the way to see only the rest.
+  const seenBar = S.photos.length && !only ? h('div', { class: 'toolbar seen-bar' },
+    h('b', {}, `${seenN} of ${plural(S.photos.length, 'photo')} reviewed`),
+    h('span', { class: 'muted small-text grow' }, seenN === S.photos.length ? 'Every photo has been looked at.'
+      : 'A photo is ticked as reviewed when you open it and go on to the next, or close it.'),
+    seenN < S.photos.length ? h('button', { class: 'btn small', id: 'show-unseen',
+      onclick: () => { S.editIds = { unseen: true, ids: [], label: 'the photos you have not reviewed yet' }; render(); } },
+      `Show not reviewed (${S.photos.length - seenN})`) : null) : null;
   // Indexes into S.photos (the editor steps through all of them), of those shown.
   const order = S.photos.map((_, i) => i).filter((i) => !only || only.has(S.photos[i].file_id));
   tickBar.append(tickCount,
@@ -2189,9 +2418,11 @@ function viewColour(view) {
       onclick: levelSome }, 'Level all'),
     ...(levelUndoable ? [h('button', { class: 'btn small', disabled: busy(), title: 'Unturn the photos "Level" turned. Photos you have turned yourself since keep what you set.',
       onclick: () => startJob('level_undo') }, mine('level_undo') ? 'Undoing…' : `Undo leveling (${levelUndoable})`)] : []),
+    h('button', { class: 'btn small', 'data-needs': 1, title: 'Tick the ticked photos as reviewed: they need nothing more from you', onclick: () => markSeen(true) }, '\u2713 Reviewed'),
+    h('button', { class: 'btn small', 'data-needs': 1, title: 'Take the reviewed mark off the ticked photos', onclick: () => markSeen(false) }, 'Not reviewed'),
     h('span', { class: 'muted small-text grow' }, 'Tick photos to turn or mirror several at once. To crop a photo, open it.'));
   tickSync();
-  view.replaceChildren(...[bar, S.photos.length ? tickBar : null, only ? null : did, onlyBar, grid].filter(Boolean));
+  view.replaceChildren(...[bar, S.photos.length ? tickBar : null, seenBar, only ? null : did, onlyBar, grid].filter(Boolean));
 
   let next = 0, scene = null;
   const sentinel = h('div', {});
@@ -2203,7 +2434,7 @@ function viewColour(view) {
         grid.insertBefore(h('div', { class: 'scene-break' },
           `Scene ${p.scene + 1}${p.capture_time ? ` · ${p.capture_time.replace('T', ' ').slice(0, 16)}` : ''}`), sentinel);
       }
-      grid.insertBefore(h('div', { class: `shot${S.allSel.has(p.file_id) ? ' ticked' : ''}`, title: p.rel_path, onclick: () => { S.editing = i; render(); } },
+      grid.insertBefore(h('div', { class: `shot${S.allSel.has(p.file_id) ? ' ticked' : ''}`, title: p.rel_path, 'data-id': p.file_id, onclick: () => { S.editing = i; render(); } },
         h('img', { loading: 'lazy', alt: '', src: S.asShot ? imgUrl('thumb', p.file_id) : imgUrl('fixed', p.file_id, { edge: 360, a: adjKey(p.adj) }) }),
         h('input', {
           type: 'checkbox', class: 'tick', checked: S.allSel.has(p.file_id), title: 'Tick to turn, mirror or level it with others',
@@ -2215,7 +2446,7 @@ function viewColour(view) {
           },
         }),
         S.asShot ? h('span', { class: 'tag' }, 'as shot') : p.adj ? h('span', { class: 'tag hand' }, adjTag(p)) : null,
-        h('div', { class: 'name' }, p.rel_path.split('/').pop())), sentinel);
+        h('div', { class: 'name' }, p.seen ? h('span', { class: 'seen-mark', title: 'Reviewed' }, '\u2713 ') : null, p.rel_path.split('/').pop())), sentinel);
     }
     next += 120;
     if (next >= order.length) { watcher.disconnect(); sentinel.remove(); }
@@ -2226,19 +2457,21 @@ function viewColour(view) {
   grid.append(sentinel);
   more();
   watcher.observe(sentinel);
-  // Back from the browser: the photo last looked at, in view.
-  if (S.allFocus) {
-    const at = shown.findIndex((p) => p.file_id === S.allFocus);
-    S.allFocus = null;
-    while (at >= 0 && next <= at && next < shown.length) more();
-    const el = at >= 0 ? grid.children[at] : null;
-    if (el) el.scrollIntoView({ block: 'center' });
+  // Picking the folder up again: the photo last open in the editor, in view.
+  if (S.editFocus) {
+    const id = S.editFocus;
+    S.editFocus = null;
+    const at = order.findIndex((i) => S.photos[i].file_id === id);
+    while (at >= 0 && next <= at && next < order.length) more();
+    const el = at >= 0 ? grid.querySelector(`.shot[data-id="${id}"]`) : null;
+    if (el) { S.restoreTo = null; restoreToken += 1; el.scrollIntoView({ block: 'center' }); }
   }
 }
 
 function viewEditor(view) {
   view.className = 'flush';
   const index = S.editing, p = S.photos[index];
+  S.at.photo = p.file_id;
   const { defaults, ranges } = S.photoMeta;
   const adj = { ...defaults, ...(p.adj || {}) };
 
@@ -2306,7 +2539,9 @@ function viewEditor(view) {
   const save = (ids) => api('/api/adjust', { root: S.root, file_ids: ids, adj })
     .then((r) => {
       const stored = isDefault() ? null : r.adj;
-      for (const x of S.photos) if (ids.includes(x.file_id)) { x.adj = stored; x.auto = !!r.auto; x.fixed_stale = !!x.fixed; }
+      // Saved by the editor, on a change or on leaving the photo: it has been looked at (the engine ticks it).
+      for (const x of S.photos) if (ids.includes(x.file_id)) { x.adj = stored; x.auto = !!r.auto; x.fixed_stale = !!x.fixed; x.seen = true; }
+      if (S.summary.review) S.summary.review.photos_done = S.photos.filter((x) => x.seen).length;
       if (why && why.isConnected && ids.includes(p.file_id)) why.reload();
     }).catch((e) => toast(e.message));
   const changed = () => {
@@ -2636,11 +2871,12 @@ function viewEditor(view) {
     stage,
     h('div', { class: 'editor-panel' },
       h('div', { class: 'editor-row' },
-        h('button', { class: 'btn', onclick: () => go(null) }, '← All photos'),
+        h('button', { id: 'edit-back', class: 'btn', onclick: () => go(null) }, '← All photos'),
         h('button', { id: 'edit-prev', class: 'btn', title: 'Previous photo (left arrow)', disabled: index === 0, onclick: () => go(index - 1) }, '‹ Previous'),
         h('button', { id: 'edit-next', class: 'btn', title: 'Next photo (right arrow)', disabled: index === S.photos.length - 1, onclick: () => go(index + 1) }, 'Next ›')),
       h('div', {}, h('b', {}, p.rel_path),
-        h('div', { class: 'muted small-text' }, `${index + 1} of ${S.photos.length} · ${p.kind === 'raw' ? 'RAW' : 'photo'} · ${wb}`)),
+        h('div', { class: 'muted small-text' }, `${index + 1} of ${S.photos.length} · ${p.kind === 'raw' ? 'RAW' : 'photo'} · ${wb}`),
+        h('div', { class: 'muted small-text' }, `${p.seen ? '\u2713 Reviewed. ' : ''}${S.photos.filter((x) => x.seen).length} of ${S.photos.length} reviewed so far.`)),
       h('div', { class: 'editor-row' }, auto),
       sourceRow,
       rotate,
@@ -2959,6 +3195,7 @@ window.addEventListener('keydown', (e) => {
     else if (k === 'w' || k === 'W') toggleViewerWhy();
     else if (k === 'k' || k === 'K') viewerRole('keeper');
     else if (k === 'x' || k === 'X') viewerRole('move');
+    else if (k === 'Enter') viewerOk();
     else return;
     e.preventDefault();
     return;
@@ -2966,7 +3203,7 @@ window.addEventListener('keydown', (e) => {
   if (S.tab === 'colour' && S.editing !== null) {
     // The editor: the arrow keys do what its Previous and Next buttons do.
     const press = (id) => { const b = $(id); if (b && !b.disabled) b.click(); };
-    if (e.key === 'Escape') { S.editing = null; render(); }
+    if (e.key === 'Escape') press('edit-back');   // saved and ticked as reviewed, like the button
     else if (e.key === 'ArrowRight') press('edit-next');
     else if (e.key === 'ArrowLeft') press('edit-prev');
     else return;
@@ -2996,6 +3233,7 @@ async function init() {
   $('viewer-keep').onclick = () => viewerRole('keeper');
   $('viewer-move').onclick = () => viewerRole('move');
   $('viewer-edit').onclick = viewerEdit;
+  $('viewer-ok').onclick = viewerOk;
   $('viewer-prev').onclick = () => viewerStep(-1);
   $('viewer-next').onclick = () => viewerStep(1);
   $('viewer-stage').onclick = (e) => { if (e.target !== $('viewer-video')) $('viewer-stage').classList.toggle('zoom'); };

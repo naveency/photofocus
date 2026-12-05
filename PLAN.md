@@ -1292,7 +1292,8 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
       Organise (optional), Write corrected copies, Upload. Each step is marked
       Done / Next / Optional / Nothing to do, exactly one is the next thing to
       do, and a line at the top says what that is. "Reviewed" is noted in the
-      folder when the Duplicates tab is opened; the copies step counts copies
+      folder when the Duplicates tab is opened (replaced 2026-12-05 by a
+      count of groups reviewed, item T); the copies step counts copies
       that are missing or out of date. Still open: Import from card (item D)
       belongs in front as step 0, and Upload only opens the folder until the
       Google Photos upload exists.
@@ -1459,6 +1460,69 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
       editor, and the line beside it says "shown as they came from the
       camera". Clicked through in the app on three CR3 (as shot and back;
       labels, line and "as shot" tags checked, screenshot looked at).
+- [x] **T. Put the work down and pick it up again** (asked and done
+      2026-12-05: "they reviewed 200 out of 500 photos or 10 out of 32
+      groups. They should be able to close the app and reopen the app, folder
+      and resume with the rest"). Released in 0.4.23. Until now "reviewed" was one
+      mark for the folder, set when the Review tab was opened (item K), and
+      the app always reopened on the Overview with nothing said of where the
+      user had been. Decided with the owner: counted in groups on Review and
+      in photos on Edit, and a thing counts as reviewed by a deliberate act,
+      not by scrolling past it.
+      *Kept*: one mark per photo (table `reviewed`, `review.py`), never per
+      group, as every scan rebuilds the groups. `pick:<category>` for a pick
+      checked on Review, `edit` for a photo looked at in the editor; the two
+      are separate. A group is reviewed when every photo of it still in the
+      folder has the mark of its category, so a group a later scan adds a
+      shot to comes back as not reviewed. The user's own "Set aside by you"
+      group is not counted. The place (tab, filters, the group and photo last
+      worked on, editor open or not) is the folder's option `place`, written
+      a moment after each move and only when it changed.
+      *Review*: "Looks right" on each group (Enter in the large view) ticks
+      it and goes to the next one still to do; changing a pick ticks it too;
+      "Not reviewed" takes the tick off. A row "Reviewed by you" counts
+      ("10 of 32 groups reviewed"), filters to the rest or the done, and has
+      "Next not reviewed" and "Mark all as reviewed" (asks first).
+      *Edit*: a photo is ticked when the editor saves it, which it does on a
+      change and on Next, Previous, "All photos" and Escape; leaving by a tab
+      ticks it as well. "Auto adjust all", looks and the ticked photos'
+      Rotate/Flip/Level do not tick. The grid shows a tick by the name and
+      "5 of 83 photos reviewed", "Show not reviewed" narrows it, and ticked
+      photos can be marked reviewed or not with two buttons. All photos
+      shows "reviewed" in a photo's line and has no count of its own.
+      *Overview*: step 2 reads "3 of 60 reviewed, 57 left" and is Done only
+      when none is left (its button becomes "Continue review" and goes to the
+      first still to do); step 5 says how many photos are reviewed; "Move
+      aside" says how many groups were not reviewed and is not held back. On
+      opening, a line "Where you left off: Review, 3 of 60 groups reviewed"
+      (or "Edit, with 179A0865.JPG open") with "Continue", which goes to the
+      tab, filters and the first group still to do from the one last worked
+      on, or opens the photo in the editor. The folder still opens on the
+      Overview; looking at it does not overwrite the place.
+      A folder with the old single mark has every group it then has ticked,
+      once (`review.adopt`).
+      Run through the app by `dev/review_steps.py`, the app closed and
+      started again between sittings, screenshots looked at. The 16 CR3 from
+      no index (2 same-scene groups, 15 kept after a pick was changed): both
+      groups ticked (button, changed pick), tick off and on, the two filters;
+      3 photos ticked by going through the editor and 2 by the button;
+      reopened to "Edit, with 7C2A1293.CR3 open, 5 of 15", Continue opened
+      it; reopened to "Review, 2 of 2"; a second scan left the counts as
+      they were; automatic RAW source and 15 copies written. krc (193 JPEGs,
+      60 groups, 83 kept): the same, plus Enter in the large view (group 3
+      ticked, on to group 4), "Mark 57 groups as reviewed?", and, left with
+      the 10th group last worked on and four not reviewed (8, 9, 11, 12),
+      Continue came to the 11th. By script on that index: one photo's mark
+      removed makes its group not reviewed (57 to 56), the
+      old mark ticks all 60 and does so only once.
+      Not tried: a scan that really adds a shot to a reviewed group (only the
+      mark's removal, which is the same test of the rule); a same-scene
+      setting changed part-way; photos moved aside or organised part-way
+      (ids are kept, so the marks should follow); videos; a folder left on
+      All photos, Upload or Clean up (only the tab is kept); two windows
+      (item J); a real keyboard and mouse. Open: the list on Edit is every
+      kept photo, so Next from the last not-reviewed photo goes on to a
+      reviewed one; nothing marks a group "reviewed" from All photos.
 - [ ] **O. Looser matching on request.** Repetitive shots that differ too much
       to be grouped (the same subject from other angles) are only caught by
       hand today. Offer a "find more similar shots" strength for the scan, and
