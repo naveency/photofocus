@@ -41,6 +41,7 @@ import numpy as np
 from PIL import Image
 
 from photofocus import adjust
+from photofocus import hdr
 from photofocus import imaging  # noqa: F401 - importing it registers the HEIC opener
 from photofocus import neardup
 from photofocus import parallel
@@ -378,6 +379,8 @@ def pending(conn, root: Path | None = None) -> int:
             if (how.startswith("engine") != want_engine or (want_engine and how != _ENGINE_TAG)
                     or (it["mode"] == "develop" and how != "")):
                 n += 1
+        elif "|" + how != _hdr_tag(it) and (how or _hdr_tag(it)):
+            n += 1   # a phone's photo, its copy written before HDR was kept
     n += sum(1 for fid in written if fid not in kept)
     return n + (len(_orphans(conn, root)) + len(_stale_videos(conn, root)) if root is not None else 0)
 
@@ -570,7 +573,13 @@ def _sig(it: dict, adj: dict) -> str:
     way is redone when the RAW source setting changes."""
     how = "|" + _ENGINE_TAG if uses_engine(it, adj) else (
         "|camera" if it["kind"] == "raw" and not it.get("develop") else "")
-    return adjust.sig(adj) + how
+    return adjust.sig(adj) + how + _hdr_tag(it)
+
+
+def _hdr_tag(it: dict) -> str:
+    """The mark on a copy of a phone's photo written since a corrected copy
+    takes the phone's HDR with it (hdr.py): one written before is out of date."""
+    return "|hdr" if (it.get("ext") or "").lower().lstrip(".") in hdr.HEIF_EXT else ""
 
 
 def _scenes(items: list[dict]) -> list[list[dict]]:
@@ -847,9 +856,11 @@ def _segment(marker: int, data: bytes) -> bytes:
     return bytes((0xFF, marker)) + (len(data) + 2).to_bytes(2, "big") + data
 
 
-def _save_jpeg(a: np.ndarray, dest: Path, exif: bytes | None = None, icc: bytes | None = None) -> None:
+def _save_jpeg(a: np.ndarray, dest: Path, exif: bytes | None = None, icc: bytes | None = None,
+               gain: tuple[np.ndarray, float] | None = None) -> None:
     """Write an 8-bit RGB picture as a JPEG, with the EXIF block and colour
-    profile given. OpenCV does the compressing, with the settings Pillow was
+    profile given, and with `gain` (a phone's HDR gain map and its headroom,
+    see hdr.py) the HDR that goes with it. OpenCV does the compressing, with the settings Pillow was
     given before (quality 93, full colour detail), since Pillow holds Python's
     lock while it compresses and photos written on several cores at once then
     queue for it: 8 pictures took 0.80 s with Pillow and 0.23 s this way."""
@@ -873,7 +884,9 @@ def _save_jpeg(a: np.ndarray, dest: Path, exif: bytes | None = None, icc: bytes 
             for n, part in enumerate(parts, 1):
                 extra += _segment(0xE2, b"ICC_PROFILE\0" + bytes((n, len(parts))) + part)
     with open(dest, "wb") as f:
-        if not extra:
+        if gain is not None:
+            f.write(hdr.with_map(data.tobytes(), extra, *gain))
+        elif not extra:
             f.write(data)
         else:
             # After the start of the file and the heading OpenCV writes first.
@@ -886,7 +899,9 @@ def _save_jpeg(a: np.ndarray, dest: Path, exif: bytes | None = None, icc: bytes 
 
 
 def _correct_image(src: Path, dest: Path, gains: tuple[float, float] | None,
-                   adj: dict | None = None) -> None:
+                   adj: dict | None = None) -> bool:
+    """Write a corrected copy of a picture that is not a RAW. True when it
+    took a phone's HDR with it (hdr.py)."""
     from PIL import ImageOps
 
     with Image.open(src) as im:
@@ -895,9 +910,14 @@ def _correct_image(src: Path, dest: Path, gains: tuple[float, float] | None,
         # say it needs no turning.
         up = ImageOps.exif_transpose(im)
         exif, icc = up.info.get("exif"), up.info.get("icc_profile")
+        gain = hdr.read(src, up.size)
         a = _finish_a(np.asarray(up.convert("RGB")), gains, adj)
+    if gain is not None:
+        # Turned and cropped with the picture; its tone is the phone's own.
+        gain = (hdr.framed(gain[0], adj), gain[1])
     dest.parent.mkdir(parents=True, exist_ok=True)
-    _save_jpeg(a, dest, exif, icc)
+    _save_jpeg(a, dest, exif, icc, gain)
+    return gain is not None
 
 
 def _camera_jpeg(src: Path, dest: Path, it: dict, gains: tuple[float, float] | None,
@@ -1465,8 +1485,9 @@ def _write_one(root: Path, it: dict) -> tuple:
                 note = "already neutral, copied unchanged"
             return rel, note, "copied", None
         rel = _dest_rel(it["rel_path"], keep_ext=False)
-        _correct_image(src, root / rel, _gains_for(it, adj), adj)
-        return rel, note.removesuffix(", copied unchanged") + by_hand, "corrected", None
+        kept_hdr = _correct_image(src, root / rel, _gains_for(it, adj), adj)
+        return (rel, note.removesuffix(", copied unchanged") + by_hand + ("; HDR kept" if kept_hdr else ""),
+                "corrected", None)
     except Exception as e:  # noqa: BLE001
         return None, None, None, e
 

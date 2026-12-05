@@ -32,7 +32,7 @@ from pathlib import Path, PurePosixPath
 
 GROUP_TOPICS = ("cross", "exact", "near", "scene")
 TONE = ("exposure", "contrast", "highlights", "shadows", "faces", "angle")
-ORDER = (*GROUP_TOPICS, "flag", "source", "wb", *TONE)
+ORDER = (*GROUP_TOPICS, "flag", "source", "wb", "hdr", *TONE)
 WHY_NAME = "WHY.txt"   # written into _dupes and _rejected
 
 
@@ -584,6 +584,10 @@ def wb_sentence(code: str, f: dict) -> tuple[str, bool]:
     return f"Colour {what}.{figures}{how}{scene}", True
 
 
+HDR_SENTENCE = ("Taken in HDR by the phone: what it shows brighter than white on an HDR screen (lamps, sky, "
+                "sunlight) is kept in the copy, corrected or not.")
+
+
 def engine_words(code: str, f: dict) -> str:
     """Why RawTherapee converts this RAW: the end of "because ..."."""
     if code == "exposure":
@@ -636,10 +640,10 @@ def source_sentence(code: str, f: dict) -> tuple[str, bool]:
 # --- one photo -------------------------------------------------------------------
 
 _HELP = {"cross": "picks", "exact": "picks", "near": "picks", "scene": "scenes", "flag": "flags",
-         "source": "raw", "wb": "colour", "look": "looks", "exposure": "tone", "contrast": "tone", "highlights": "tone",
+         "source": "raw", "wb": "colour", "hdr": "hdr", "look": "looks", "exposure": "tone", "contrast": "tone", "highlights": "tone",
          "shadows": "tone", "faces": "tone", "angle": "level"}
 _TOPIC_LABEL = {"cross": "Kept or set aside", "exact": "Kept or set aside", "near": "Kept or set aside",
-                "scene": "Same scene", "flag": "Second look", "source": "From the RAW", "wb": "Colour",
+                "scene": "Same scene", "flag": "Second look", "source": "From the RAW", "wb": "Colour", "hdr": "HDR",
                 "look": "Look",
                 "exposure": "Exposure", "contrast": "Contrast", "highlights": "Highlights",
                 "shadows": "Shadows", "faces": "Faces", "angle": "Level"}
@@ -782,6 +786,9 @@ def for_file(conn, root: Path | None, file_id: int, live: bool = True) -> dict:
                 add(topic, text, did, act)
         except Exception:  # noqa: BLE001 - the panel says what it can
             pass
+        from photofocus import hdr
+        if f["kind"] == "image" and hdr.carried(root / f["rel_path"]):
+            add("hdr", HDR_SENTENCE, False)
 
     # Tone: auto adjust's reasons, where the slider still holds what it set.
     explained = set(told_wb) - set(by_look)

@@ -1178,9 +1178,47 @@ Improvements to tackle one by one (agreed 2026-11-28), in this order:
         saving outside the lock should be smaller there); macOS and Linux;
         a JPEG with an EXIF block over 64 KB (it is then left out, where
         Pillow refused to save).
-- [ ] **F. iPhone HDR.** Corrected copies of HEIC photos are written as JPEG,
-      which probably drops the HDR gain map (unverified). If so: copy untouched
-      HEICs as they are, or write HEIC back out.
+- [x] **F. iPhone HDR.** Done 2026-12-05, released in 0.4.22.
+      Found first: the suspicion was true. Every one of the 37 Dallas photos
+      (iPhone 17 Pro Max) carries an HDR gain map (headroom 3.1 to 3.4 times
+      white), as do the iPhone 13 Pro and 14 Pro Max photos in nanna-photos;
+      iPhone XS Max, 11 Pro and 7 Plus photos there have none. A photo with
+      nothing to correct was already copied as it is and kept it, but hardly
+      any is: of the 31 kept photos of the test set all 31 were corrected
+      (auto adjust said 9 "needed nothing"; white balance still nudged them),
+      and each lost its HDR.
+      What was done (`hdr.py`): a corrected copy is still a JPEG, now with the
+      phone's gain map behind it, turned, mirrored, leveled and cropped as the
+      picture was, in the "Ultra HDR" form (a second JPEG listed by MPF,
+      described by Adobe's hdrgm XMP and by ISO 21496-1, laid out as Google's
+      libultrahdr does). Apple's map is recalculated into that form exactly
+      (its headroom from the figure newer phones write, or from the two
+      maker's notes on older ones, by Apple's published rule). Tone and
+      colour corrections are made on the ordinary picture only. The Why panel
+      has an "HDR" line for such a photo and the help page a section; the
+      copy's note ends "HDR kept". Copies of HEIC photos written before are
+      counted as waiting on the Overview and written again.
+      Measured, through the app (`dev/hdr_steps.py`) on 53 photos (37 Dallas,
+      11 from older iPhones with HDR, 3 without, 2 JPEGs that Google Takeout
+      named .HEIC), 31 kept: 26 copies with HDR (15 of them turned, leveled
+      or cropped), 5 plain; a second "Write" does nothing. `dev/hdr_check.py`
+      reads each map back the way a viewer does: within 0.004 stops of the
+      phone's own on average (worst photo 0.006; the worst 1 % of a photo's
+      area within 0.04). A copy grows by 0.2 to 0.3 MB. Copies written by
+      0.4.21: 26 reported "HDR lost", 31 counted as waiting, right after
+      writing again. The 16 CR3: copies the same to the byte as before, none
+      waiting. Maps looked at beside their pictures for a turned, a mirrored
+      and a cropped photo: they match.
+      Not verified: **no copy has been looked at on an HDR screen**, in Google
+      Photos or on an iPhone; the file was checked against the published
+      layouts and read back by exiftool and by this project's own check, not
+      by Google's or Apple's software. Not done: HDR JPEGs from Android
+      phones (their corrected copies still lose it); HEIC written back out;
+      10-bit HDR HEIF from other cameras; a strong exposure or highlights
+      change moves the HDR picture as much as the ordinary one, with no
+      limit of its own; the 16-bit TIFF export has no HDR. Seen on the way,
+      not looked into: "Auto adjust all" run again on the 16 gives slightly
+      different copies the second time, the same from the third.
 - [x] **G. Faster scans.** Done 2026-11-29. Every stage that works file by
       file now works on several files at once (`parallel.py`): reading dates
       and settings (exiftool batches side by side), exact-copy hashing (4 files

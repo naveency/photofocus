@@ -326,6 +326,9 @@ Photos or Amazon Photos as it is:
 - A photo whose colour was changed is a JPEG with `_wb` in its name
   (`IMG_1234.CR3` and `IMG_1234.HEIC` both become `IMG_1234_wb.jpg`).
 - A photo that needed no correction is an exact copy under its original name.
+- An iPhone photo taken in HDR keeps it: the corrected JPEG carries the phone's
+  HDR brightness in the form Google Photos, Android, Chrome and Apple's
+  programs read ("Ultra HDR"); elsewhere it shows as an ordinary JPEG.
 - Kept videos are exact copies. Live Photo clips (the few-second `.MOV` beside an
   iPhone photo) are left out; they stay in the original folder. A clip is
   recognised by sharing a name with a photo, or by the marker the iPhone writes

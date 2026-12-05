@@ -344,6 +344,10 @@ const HELP = [
     'A JPEG, including the camera\'s own picture inside a RAW, can only be nudged: corrections are held back. Photos taken together share most of their correction, so a burst does not change colour from frame to frame.',
     'Faces are a check. When the camera was on automatic white balance and the faces in its picture look like ordinary skin, the correction is cut short before it would pull them grey or cold: a strongly coloured backdrop can fool the judgement, the faces show it. Skin only ever holds a correction back, never adds one.',
     'The "White balance correction" slider in Edit sets how much of the correction is used; "Turn off" in the Why panel sets it to none.']],
+  ['hdr', 'HDR photos from an iPhone', [
+    'An iPhone photo taken in HDR holds, beside the picture every screen shows, a note of what may be shown brighter than white on an HDR screen: lamps, the sky, sunlight. That is why it glows on the phone.',
+    'It is kept. A photo with nothing to correct is copied as it is. A corrected one is written as a JPEG that carries the same note, turned and cropped with the picture, in the form Google Photos, Android phones, Chrome and Apple\'s own programs read. On a screen or in a program that does not know it, the picture looks as it always did.',
+    'The corrections themselves are made on the ordinary picture; the bright parts stay as much brighter than the rest as the phone meant them.']],
   ['raw', 'RAW: the camera\'s picture or the sensor data', [
     'Every RAW holds a full-size picture made by the camera. Using it is quick and keeps the camera\'s colour and noise reduction.',
     'Developing from the sensor data (RawTherapee) takes about 7 seconds a photo, and keeps detail a JPEG has lost. With "camera\'s picture, sensor data where needed", a photo is developed from the sensor data when its exposure is changed by half a stop or more, its red or blue by a fifth or more, or when it is darkened by a quarter stop, or its Highlights set to -30 or lower, while 1 in 100 parts or more of the camera\'s picture has gone pure white.',

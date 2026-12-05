@@ -76,7 +76,8 @@ anything on the RawTherapee route.
   a picture; `rawengine.py` drives RawTherapee; `adjust.py` holds the hand
   adjustments (8-bit and 16-bit); `auto.py` is auto adjust; `looks.py` is
   looks and sync (named sets of adjustments given to many photos); `level.py`
-  leveling; `upload.py` and friends the Upload tab. `explain.py` turns the
+  leveling; `hdr.py` keeps an iPhone photo's HDR on its corrected copy;
+  `upload.py` and friends the Upload tab. `explain.py` turns the
   reasons each stage records (table `reasons`) into the sentences of the Why
   panel, the summaries, the hover text and `WHY.txt`: wording goes there.
 - `app/`: `main.js` (Electron, starts the engine), `renderer/app.js` (the whole
@@ -122,10 +123,18 @@ installer (about 10 minutes, 324 MB) and publishes the GitHub release that
 installed copies update from. The feature commit comes first, written for the
 owner in plain words (see `git log`); the version commit is made by the script.
 
-## State at hand-off (2026-12-03, version 0.4.20, with unreleased work on top)
+## State at hand-off (2026-12-05, version 0.4.22)
 
-Done after 0.4.20 and not committed or released yet (the owner asked for "all
-the photo quality items"; PLAN.md has each with its figures):
+Released in 0.4.22 (PLAN.md, F):
+
+- **iPhone HDR is kept on corrected copies** (`hdr.py`): the phone's gain map
+  goes into the JPEG, framed as the picture was, in the "Ultra HDR" form
+  (MPF, hdrgm XMP and ISO 21496-1). Checked through the app and by
+  `dev/hdr_check.py` on 53 iPhone photos. **Nobody has looked at a copy on an
+  HDR screen, in Google Photos or on an iPhone yet**: ask the owner to.
+
+Released in 0.4.21 (the owner asked for "all the photo quality items";
+PLAN.md has each with its figures):
 
 - **The Faces lift follows the person's skin**, not an oval on the head: face,
   neck, arms, hands, marked by a fourth model (`faces.skin`, MediaPipe's
@@ -200,7 +209,7 @@ Open work, in PLAN.md's order (photo quality first):
 4. Face-aware corrections (item 6): faces and skin are done; what is left is
    masks for other things (a sky).
 5. Smaller items: C tests in the repo (the scripts in `dev/` are the start),
-   F iPhone HDR, H side-by-side compare with zoom, I blank frames grouped as
+   H side-by-side compare with zoom, I blank frames grouped as
    duplicates, J two windows on one folder, O looser matching on request.
    Writing copies is now held back by the work on each picture itself
    (highlights and shadows on 30 megapixels), not by exiftool or by saving.
